@@ -25,7 +25,8 @@
     "node": ">=18"
   },
   "overrides": {
-    "qs": "6.16.0"
+    "qs": "6.16.0",
+    "tar": "^8.2.3"
   },
   "scripts": {
     "start": "node src/server.js",
