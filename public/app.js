@@ -22,6 +22,7 @@ let _discoverPage = 1;
 let _selectionPage = 1;
 const DISCOVER_PAGE_SIZE = 50;
 const DEPENDENCY_REQUEST_TIMEOUT_MS = 45000;
+const DEPENDENCY_ROW_PAGE = 200;
 let _logSort = { col: "startedAt", dir: "desc" };
 let _deployResultSort = { col: null, dir: "asc" };
 const dependencyFetchCache = new Map();
@@ -168,10 +169,11 @@ function getShortcuts() {
 function renderShortcutBadges() {
   const sc = getShortcuts();
   const targets = [
-    { id: "resolveAndAddObjects", key: sc.resolveObjects },
-    { id: "runDiff",              key: sc.runActiveTab },
-    { id: "runBackup",            key: sc.runActiveTab },
-    { id: "runDeployment",        key: sc.runActiveTab },
+    { id: "resolveAndAddObjects", key: sc.resolveObjects || "Ctrl+Enter" },
+    { id: "runDiff",              key: sc.runActiveTab || "Ctrl+Enter" },
+    { id: "runBackup",            key: sc.runActiveTab || "Ctrl+Enter" },
+    { id: "runDeployment",        key: sc.runActiveTab || "Ctrl+Enter" },
+    { id: "formatterFormatBtn",   key: sc.runActiveTab || "Ctrl+Enter" },
   ];
   targets.forEach(({ id, key }) => {
     const btn = document.getElementById(id);
@@ -574,6 +576,7 @@ function collectCurrentAppState() {
       theme: document.body.dataset.theme || DEFAULT_APPEARANCE_THEME,
       fontFamily: $("fontSelector")?.value || DEFAULT_APPEARANCE_FONT_FAMILY,
       fontSize: Number($("fontSizeRange")?.value || DEFAULT_APPEARANCE_FONT_SIZE),
+      minimalistMode: Boolean($("minimalistModeToggle")?.checked),
       logLevel: $("logLevelSelect")?.value || "Normal",
       hiddenTabs: Array.from(document.querySelectorAll(".tab[data-tab].hidden")).map((b) => b.dataset.tab),
       shortcuts,
@@ -601,7 +604,6 @@ function collectCurrentAppState() {
       deployTargetMode: $("deployTargetMode").value,
       deployTargetIds: [...document.querySelectorAll("[data-batch-target]:checked")].map((input) => input.value),
       continueTargetsOnError: $("continueTargetsOnError").checked,
-      deployEngine: $("deployEngine")?.value || "Legacy",
       // Writing to the source is a deliberate one-off action, never a restored default.
       deployMode: $("deployMode")?.value === "FormatAndExecuteSource" ? "ExecuteDirectly" : ($("deployMode")?.value || "ExecuteDirectly"),
       deployScriptPath: $("deployScriptPath")?.value.trim() || "",
@@ -658,10 +660,6 @@ function applyPersistedUiState() {
     $("deployTargetMode").dispatchEvent(new Event("change"));
     $("continueTargetsOnError").checked = Boolean(ui.continueTargetsOnError);
     document.querySelectorAll("[data-batch-target]").forEach((input) => { input.checked = (ui.deployTargetIds || []).includes(input.value); });
-    if ($("deployEngine")) {
-      $("deployEngine").value = "Legacy";
-      $("deployEngine").dispatchEvent(new Event("change"));
-    }
     if ($("deployMode")) {
       $("deployMode").value = ui.deployMode || "ExecuteDirectly";
       $("deployMode").dispatchEvent(new Event("change"));
@@ -698,12 +696,12 @@ function bindAppStatePersistence() {
     "deployDestProfile",
     "deployTargetMode",
     "continueTargetsOnError",
-    "deployEngine",
     "deployMode",
     "continueOnError",
     "notificationsToggle",
     "fontSelector",
     "fontSizeRange",
+    "minimalistModeToggle",
     "logLevelSelect",
   ];
 
@@ -995,6 +993,22 @@ function setupFormatSqlCheckboxes() {
   }
 }
 
+const dateFormatters = new Map();
+
+function getDateFormatter(timeZone) {
+  let formatter = dateFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+      hourCycle: "h23",
+    });
+    dateFormatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
 function formatDateParts(value) {
   if (value === null || value === undefined || value === "" || (typeof value === "object" && !(value instanceof Date))) {
     return null;
@@ -1007,12 +1021,7 @@ function formatDateParts(value) {
 
   if (activeTimeZone) {
     try {
-      const formatter = new Intl.DateTimeFormat("en-GB", {
-        timeZone: activeTimeZone,
-        year: "numeric", month: "2-digit", day: "2-digit",
-        hour: "2-digit", minute: "2-digit", second: "2-digit",
-        hourCycle: "h23",
-      });
+      const formatter = getDateFormatter(activeTimeZone);
       const p = {};
       for (const part of formatter.formatToParts(date)) {
         if (part.type !== "literal") p[part.type] = part.value;
@@ -1313,15 +1322,21 @@ function setupPanelToggles({ maximizeToggleId, wrapperId, bodyId, focusTargetId 
 function tabInit() {
   document.querySelectorAll(".tab").forEach((button) => {
     button.addEventListener("click", () => {
+      cleanupOrphanedInertState();
       document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
       document.querySelectorAll(".panel").forEach((x) => x.classList.remove("active"));
       button.classList.add("active");
       $(`tab-${button.dataset.tab}`).classList.add("active");
       if (button.dataset.tab === "formatter") {
-        requestAnimationFrame(() => getFormatterWorkbench()?.layout?.());
+        if (!getFormatterWorkbench()) {
+          setupFormatter().catch((err) => console.error("Formatter setup on tab activation failed:", err));
+        } else {
+          requestAnimationFrame(() => getFormatterWorkbench()?.layout?.());
+        }
       }
     });
   });
+  window.addEventListener("focus", () => cleanupOrphanedInertState());
 }
 
 function setActiveTab(tabName) {
@@ -1504,7 +1519,7 @@ ${paginationHtml}`;
 
   document.querySelectorAll("button[data-delete]").forEach((btn) => {
     btn.onclick = async () => {
-      if (!confirm("Delete this profile?")) return;
+      if (!await confirmAction("Delete this profile?", { title: "Delete Connection", confirmLabel: "Delete" })) return;
       try {
         await api(`/api/profiles/${btn.dataset.delete}`, { method: "DELETE" });
         showToast("Connection deleted");
@@ -1678,11 +1693,108 @@ ${pages > 1 ? `<div class="selection-paging">
   }));
 }
 
-function copyToClipboard(text) {
-  navigator.clipboard.writeText(text).then(
-    () => showToast(`Copied: ${text}`),
-    () => showToast("Copy failed", true)
-  );
+function fallbackCopyText(text) {
+  const activeElement = document.activeElement;
+  const selection = document.getSelection();
+  const ranges = selection
+    ? Array.from({ length: selection.rangeCount }, (_unused, index) => {
+        try {
+          return selection.getRangeAt(index).cloneRange();
+        } catch {
+          return null;
+        }
+      }).filter(Boolean)
+    : [];
+
+  const helper = document.createElement("textarea");
+  helper.value = text;
+  helper.setAttribute("aria-hidden", "true");
+  helper.tabIndex = -1;
+  helper.style.cssText = "position:fixed;top:-9999px;left:-9999px;width:2em;height:2em;padding:0;border:0;outline:0;box-shadow:none;background:transparent;";
+
+  document.body.appendChild(helper);
+  try {
+    helper.focus({ preventScroll: true });
+    helper.select();
+    if (typeof helper.setSelectionRange === "function") {
+      helper.setSelectionRange(0, text.length);
+    }
+    if (typeof document.execCommand !== "function" || !document.execCommand("copy")) {
+      throw new Error("The browser did not accept the copy command.");
+    }
+  } finally {
+    try {
+      helper.remove();
+    } catch {
+      // ignore
+    }
+    if (selection) {
+      selection.removeAllRanges();
+      ranges.forEach((range) => {
+        try {
+          selection.addRange(range);
+        } catch {
+          // ignore invalid ranges
+        }
+      });
+    }
+    if (activeElement?.isConnected && typeof activeElement.focus === "function") {
+      try {
+        activeElement.focus({ preventScroll: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+async function writeTextToClipboard(text) {
+  const value = String(text ?? "");
+  const electronApi = getElectronApi();
+  let lastError = null;
+
+  if (typeof electronApi?.writeClipboardText === "function") {
+    try {
+      await electronApi.writeClipboardText(value);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      if (document.hasFocus && !document.hasFocus()) {
+        try {
+          window.focus();
+        } catch {
+          // ignore focus error
+        }
+      }
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  try {
+    fallbackCopyText(value);
+  } catch (fallbackError) {
+    const reason = lastError?.message || fallbackError?.message || "Clipboard access is unavailable.";
+    throw new Error(`Copy failed: ${reason}`);
+  }
+}
+
+async function copyToClipboard(text) {
+  try {
+    await writeTextToClipboard(text);
+    showToast(`Copied: ${text}`);
+    return true;
+  } catch (error) {
+    showToast(error.message || "Copy failed", true);
+    return false;
+  }
 }
 
 function addToSharedSelection(items) {
@@ -1821,6 +1933,12 @@ async function refreshProfiles() {
   const selectedTargets = new Set(existingTargets.length ? [...existingTargets].filter((input) => input.checked).map((input) => input.value) : appState?.ui?.deployTargetIds || []);
   $("deployBatchTargets").innerHTML = profiles.map((profile) => `<label class="flag-label"><input type="checkbox" data-batch-target value="${escapeHtml(profile.id)}" ${selectedTargets.has(profile.id) ? "checked" : ""} /> ${escapeHtml(profile.groupName ? `${profile.groupName} / ${profile.profileLabel}` : profile.profileLabel)} (${escapeHtml(profile.databaseName)})</label>`).join("");
 
+  const profilesSignature = profiles.map((p) => {
+    const h = _profileHealth.get(p.id);
+    const healthNote = !h ? " [never tested]" : h.status === "ok" ? ` [OK ${_timeAgo(h.testedAt)}]` : ` [FAIL]`;
+    return `${p.id}:${p.groupName || ""}:${p.profileLabel}:${p.serverName}:${p.databaseName}:${healthNote}`;
+  }).join("|");
+
   [
     "objectsProfile",
     "diffSourceProfile",
@@ -1832,6 +1950,10 @@ async function refreshProfiles() {
     const select = $(id);
     if (!select) return;
     const current = select.value;
+    if (select.dataset.lastSignature === profilesSignature && (!current || profiles.some((p) => p.id === current))) {
+      return;
+    }
+    select.dataset.lastSignature = profilesSignature;
     select.replaceChildren(new Option("Select connection", ""));
     const groups = new Map();
     profiles.forEach((p) => {
@@ -2014,6 +2136,11 @@ async function populateDiscoverDropdowns() {
       updateDiscoverFilter(schemaSel, [], "(Schemas unavailable)");
     }
     showToast(`Could not load discover dropdowns: ${error.message}`, true);
+  } finally {
+    if (isCurrent()) {
+      typeSel.disabled = false;
+      schemaSel.disabled = false;
+    }
   }
 }
 
@@ -2244,9 +2371,33 @@ function showDependencyPickerModal({ dependencies = [], requestedCount, timeWind
     let fetchedRootCount = 0;
     let cachedRootCount = 0;
 
-    const dependencyWindowItems = () => timeWindow
-      ? dependencyItems.filter((item) => isWithinDependencyTimeWindow(item, timeWindow))
-      : [];
+    let rowLimit = DEPENDENCY_ROW_PAGE;
+    const loadedCounts = {};
+    let renderedItems = [];
+    let windowItemsCache = null;
+    let visibleCache = null;
+    const itemMeta = new WeakMap();
+    const metaFor = (item) => {
+      let meta = itemMeta.get(item);
+      if (!meta) {
+        const parents = formatDependencyParentRefs(item);
+        meta = {
+          key: objectKey(item),
+          parents,
+          search: [item.objectType, item.schemaName, item.objectName, parents].join("\n").toLowerCase(),
+        };
+        itemMeta.set(item, meta);
+      }
+      return meta;
+    };
+
+    const dependencyWindowItems = () => {
+      if (!timeWindow) return [];
+      if (windowItemsCache?.source !== dependencyItems) {
+        windowItemsCache = { source: dependencyItems, items: dependencyItems.filter((item) => isWithinDependencyTimeWindow(item, timeWindow)) };
+      }
+      return windowItemsCache.items;
+    };
 
     const resetScopeIfNeeded = () => {
       if (scope === "windowDependencies" && dependencyWindowItems().length > 0) return;
@@ -2261,11 +2412,16 @@ function showDependencyPickerModal({ dependencies = [], requestedCount, timeWind
       const scopedItems = scope === "windowDependencies" ? dependencyWindowItems() : dependencyItems;
       const query = searchText.trim().toLowerCase();
       if (!query) return scopedItems;
-      return scopedItems.filter((item) => {
-        const parentText = formatDependencyParentRefs(item);
-        return [item.objectType, item.schemaName, item.objectName, parentText]
-          .some((value) => String(value || "").toLowerCase().includes(query));
-      });
+      if (visibleCache?.source !== scopedItems || visibleCache.query !== query) {
+        visibleCache = { source: scopedItems, query, items: scopedItems.filter((item) => metaFor(item).search.includes(query)) };
+      }
+      return visibleCache.items;
+    };
+
+    const selectionSummary = (shown) => {
+      const selectedVisible = shown.reduce((total, item) => total + (selectedKeys.has(metaFor(item).key) ? 1 : 0), 0);
+      const listed = shown.length > rowLimit ? ` (first ${rowLimit} listed)` : "";
+      return `Showing ${shown.length} object${shown.length === 1 ? "" : "s"}${listed}; ${selectedVisible} selected in this view, ${selectedKeys.size} selected total.`;
     };
 
     const selectVisibleDefaults = () => {
@@ -2273,7 +2429,7 @@ function showDependencyPickerModal({ dependencies = [], requestedCount, timeWind
       const shown = visibleItems();
       if (!shown.length) return;
       for (const item of shown) {
-        selectedKeys.add(objectKey(item));
+        selectedKeys.add(metaFor(item).key);
       }
       initializedSelection = true;
     };
@@ -2319,15 +2475,15 @@ function showDependencyPickerModal({ dependencies = [], requestedCount, timeWind
     const close = (value) => {
       if (closed) return;
       closed = true;
-      overlay.remove();
-      releaseFocus();
+      try { overlay.remove(); } catch { /* ignore */ }
+      try { releaseFocus(); } catch { /* ignore */ }
+      cleanupOrphanedInertState();
       resolve(value);
     };
 
     const render = () => {
       const windowCount = dependencyWindowItems().length;
       const shown = visibleItems();
-      const selectedVisible = shown.filter((item) => selectedKeys.has(objectKey(item))).length;
       const summary = overlay.querySelector(".dependency-modal-summary");
       const table = overlay.querySelector(".dependency-modal-table");
       const count = overlay.querySelector(".dependency-modal-count");
@@ -2346,17 +2502,16 @@ function showDependencyPickerModal({ dependencies = [], requestedCount, timeWind
       overlay.querySelectorAll("input[name='dependencyScope']").forEach((input) => {
         input.checked = input.value === scope;
         input.disabled = loading || Boolean(loadError) ||
-          (input.value === "windowDependencies" && !timeWindow) ||
-          (input.value === "allDependencies" && dependencyItems.length === 0);
+          (input.value === "windowDependencies" && !timeWindow);
       });
-      overlay.querySelector("[data-dependency-label='windowDependencies']").textContent = `Modified within calculated time window (${windowCount})`;
-      overlay.querySelector("[data-dependency-label='allDependencies']").textContent = `All dependencies (${dependencyItems.length})`;
+      overlay.querySelector("[data-dependency-label='windowDependencies']").textContent = `Modified within calculated time window (${loadedCounts.windowDependencies ?? windowCount})`;
+      overlay.querySelector("[data-dependency-label='allDependencies']").textContent = `All dependencies (${loadedCounts.allDependencies ?? "load"})`;
 
       count.textContent = loading
         ? "Loading..."
         : loadError
           ? "Loading failed. Close this window and try again."
-          : `Showing ${shown.length} object${shown.length === 1 ? "" : "s"}; ${selectedVisible} selected in this view, ${selectedKeys.size} selected total.`;
+          : selectionSummary(shown);
 
       importButton.disabled = loading || Boolean(loadError) || selectedKeys.size === 0;
       selectAllButton.disabled = loading || Boolean(loadError) || shown.length === 0;
@@ -2370,52 +2525,70 @@ function showDependencyPickerModal({ dependencies = [], requestedCount, timeWind
         return;
       }
 
-      const rows = shown.map((item, index) => {
-        const key = objectKey(item);
+      renderedItems = shown.slice(0, rowLimit);
+      const rows = renderedItems.map((item, index) => {
+        const meta = metaFor(item);
+        meta.created ??= formatDateTime(item.createdDate);
+        meta.modified ??= formatDateTime(item.modifiedDate);
         return `<tr>
-<td><input type="checkbox" data-dependency-index="${index}" ${selectedKeys.has(key) ? "checked" : ""} /></td>
+<td><input type="checkbox" data-dependency-index="${index}" ${selectedKeys.has(meta.key) ? "checked" : ""} /></td>
 <td>${escapeHtml(item.objectType)}</td>
       <td>${escapeHtml(item.schemaName)}</td>
       <td>${escapeHtml(item.objectName)}</td>
-<td>${formatDateTime(item.createdDate)}</td>
-<td>${formatDateTime(item.modifiedDate)}</td>
-      <td>${escapeHtml(formatDependencyParentRefs(item))}</td>
+<td>${meta.created}</td>
+<td>${meta.modified}</td>
+      <td>${escapeHtml(meta.parents)}</td>
 </tr>`;
       }).join("");
+      const remaining = shown.length - renderedItems.length;
+      const moreRow = remaining > 0
+        ? `<tr><td colspan='7' class='dependency-empty-cell'><button type="button" class="btn-ghost btn-sm" data-dependency-more>Show ${Math.min(DEPENDENCY_ROW_PAGE, remaining)} more (${remaining} not listed)</button></td></tr>`
+        : "";
+      const scrollTop = table.scrollTop;
 
       table.innerHTML = `<table class="table">
       <thead><tr><th></th><th>Type</th><th>Schema</th><th>Object</th><th>Created</th><th>Modified</th><th>Parent Object</th></tr></thead>
-      <tbody>${rows || "<tr><td colspan='7' class='muted dependency-empty-cell'>No dependencies match this scope or search.</td></tr>"}</tbody>
+      <tbody>${rows ? rows + moreRow : "<tr><td colspan='7' class='muted dependency-empty-cell'>No dependencies match this scope or search.</td></tr>"}</tbody>
 </table>`;
-
-      table.querySelectorAll("[data-dependency-index]").forEach((checkbox) => {
-        checkbox.onchange = () => {
-          const item = shown[Number(checkbox.dataset.dependencyIndex)];
-          const key = objectKey(item);
-          if (checkbox.checked) selectedKeys.add(key);
-          else selectedKeys.delete(key);
-          render();
-        };
-      });
+      table.scrollTop = scrollTop;
     };
+
+    // Delegated so a checkbox click updates counts without rebuilding the table.
+    overlay.querySelector(".dependency-modal-table").addEventListener("change", (event) => {
+      if (!event.target.matches?.("[data-dependency-index]")) return;
+      const item = renderedItems[Number(event.target.dataset.dependencyIndex)];
+      if (!item) return;
+      const key = metaFor(item).key;
+      if (event.target.checked) selectedKeys.add(key);
+      else selectedKeys.delete(key);
+      overlay.querySelector(".dependency-modal-count").textContent = selectionSummary(visibleItems());
+      overlay.querySelector("[data-dependency-action='import']").disabled = selectedKeys.size === 0;
+    });
+    overlay.querySelector(".dependency-modal-table").addEventListener("click", (event) => {
+      if (!event.target.closest?.("[data-dependency-more]")) return;
+      rowLimit += DEPENDENCY_ROW_PAGE;
+      render();
+    });
 
     overlay.querySelectorAll("input[name='dependencyScope']").forEach((input) => {
       input.onchange = () => {
         scope = input.value;
+        rowLimit = DEPENDENCY_ROW_PAGE;
         if (loadCandidates) loadScope(scope);
         else render();
       };
     });
     overlay.querySelector("#dependencySearchInput").oninput = (event) => {
       searchText = event.target.value || "";
+      rowLimit = DEPENDENCY_ROW_PAGE;
       render();
     };
     overlay.querySelector("[data-dependency-select='all']").onclick = () => {
-      for (const item of visibleItems()) selectedKeys.add(objectKey(item));
+      for (const item of visibleItems()) selectedKeys.add(metaFor(item).key);
       render();
     };
     overlay.querySelector("[data-dependency-select='none']").onclick = () => {
-      for (const item of visibleItems()) selectedKeys.delete(objectKey(item));
+      for (const item of visibleItems()) selectedKeys.delete(metaFor(item).key);
       render();
     };
     overlay.querySelector("[data-dependency-export-query]").onclick = async () => {
@@ -2437,17 +2610,26 @@ function showDependencyPickerModal({ dependencies = [], requestedCount, timeWind
     overlay.querySelector("[data-dependency-action='cancel']").onclick = () => close(null);
     overlay.querySelector(".dependency-modal-close").onclick = () => close(null);
     overlay.querySelector("[data-dependency-action='import']").onclick = () => {
-      close(dependencyItems.filter((item) => selectedKeys.has(objectKey(item))));
+      close(dependencyItems.filter((item) => selectedKeys.has(metaFor(item).key)));
     };
     overlay.addEventListener("keydown", (event) => {
       if (event.key === "Escape") close(null);
     });
+    overlay.onclick = (event) => {
+      if (event.target === overlay) close(null);
+    };
 
     document.body.appendChild(overlay);
     releaseFocus = trapModalFocus(overlay);
-    render();
-    const importButton = overlay.querySelector("[data-dependency-action='import']");
-    (importButton.disabled ? overlay.querySelector(".dependency-modal-close") : importButton).focus();
+    try {
+      render();
+      const importButton = overlay.querySelector("[data-dependency-action='import']");
+      const focusTarget = (importButton && !importButton.disabled) ? importButton : overlay.querySelector(".dependency-modal-close");
+      focusTarget?.focus();
+    } catch (err) {
+      console.error("Dependency modal initialization failed:", err);
+      close(null);
+    }
 
     function loadScope(nextScope) {
       const generation = ++loadGeneration;
@@ -2464,7 +2646,9 @@ function showDependencyPickerModal({ dependencies = [], requestedCount, timeWind
           fetchedRootCount = Number(result?.fetchedRootCount || 0);
           cachedRootCount = Number(result?.cachedRootCount || 0);
           loading = false;
-          resetScopeIfNeeded();
+          loadedCounts[nextScope] = dependencyItems.length;
+          rowLimit = DEPENDENCY_ROW_PAGE;
+          if (nextScope !== "allDependencies") resetScopeIfNeeded();
           selectVisibleDefaults();
           render();
         })
@@ -2637,7 +2821,7 @@ function setupEditorShortcuts() {
 
   ta.addEventListener("keydown", (e) => {
     const sc = getShortcuts();
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "d") {
+    if (matchesShortcut(e, sc.resolveObjects || "Ctrl+Enter")) {
       e.preventDefault();
       $("resolveAndAddObjects").click();
       return;
@@ -2656,7 +2840,7 @@ function setupEnhancedEditorShortcuts() {
     const editor = getEnhancedTextEditor("sharedObjectText");
     if (!objectsTabActive || !editor?.isTextFocused?.()) return;
 
-    if (matchesShortcut(e, sc.resolveObjects || "Ctrl+D")) {
+    if (matchesShortcut(e, sc.resolveObjects || "Ctrl+Enter")) {
       e.preventDefault();
       e.stopPropagation();
       $("resolveAndAddObjects")?.click();
@@ -2798,9 +2982,9 @@ async function setupObjectsTab() {
     }
   });
 
-  $("clearSharedObjects").onclick = () => {
+  $("clearSharedObjects").onclick = async () => {
     const hadSelection = sharedSelectedObjects.length > 0;
-    if (hadSelection && !confirm(`Clear all ${sharedSelectedObjects.length} selected object(s)?`)) return;
+    if (hadSelection && !await confirmAction(`Clear all ${sharedSelectedObjects.length} selected object(s)?`, { title: "Clear Selection", confirmLabel: "Clear" })) return;
     const resetState = editorHelpers.getClearSelectionUiState(hadSelection);
     sharedSelectedObjects = [];
     if (resetState.clearDiscovered) {
@@ -2966,7 +3150,7 @@ function setupDiff() {
     if (!currentDiffReport) return;
     try {
       const result = await api("/api/diff/clipboard", { method: "POST", body: JSON.stringify({ report: currentDiffReport }) });
-      await navigator.clipboard.writeText(result.text);
+      await writeTextToClipboard(result.text);
       showToast("Diff Markdown copied");
     } catch (error) { showToast(`Could not copy diff: ${error.message}`, true); }
   };
@@ -3879,7 +4063,7 @@ function setupDeployment() {
           destinationProfileId: $("deployDestProfile")?.value || "",
           mode: $("deployMode").value,
           selectedObjects: sharedSelectedObjects,
-          engine: $("deployEngine")?.value || "Legacy",
+          engine: "Legacy",
         }),
       });
 
@@ -3918,17 +4102,11 @@ function setupDeployment() {
   function updateDeployModeHint() {
     $("deployDestProfile").disabled = $("deployTargetMode").value === "multiple";
     const baseHint = deployModeHints[$("deployMode").value] || "";
-    const engineHint = "Legacy mode uses the existing per-type execution flow and table delta PowerShell path.";
-    const hint = [engineHint, baseHint].filter(Boolean).join(" ");
     const hintEl = $("deployModeHint");
-    if (hintEl) hintEl.textContent = hint;
+    if (hintEl) hintEl.textContent = baseHint;
   }
 
   $("deployMode").addEventListener("change", () => { updateDeployModeHint(); refreshDeploymentPlanPreview(); });
-  $("deployEngine").addEventListener("change", () => {
-    updateDeployModeHint();
-    refreshDeploymentPlanPreview();
-  });
   updateDeployModeHint();
 
   $("deploySourceProfile")?.addEventListener("change", () => { updateDeployModeHint(); refreshDeploymentPlanPreview(); });
@@ -3975,7 +4153,7 @@ function setupDeployment() {
           logLevel: $("logLevelSelect")?.value || "Normal",
           ...sourceRequestFields($("deploySourceProfile").value),
           destinationProfileId: $("deployDestProfile").value,
-          engine: $("deployEngine")?.value || "Legacy",
+          engine: "Legacy",
           mode: $("deployMode").value,
           continueOnError: $("continueOnError").checked,
           selectedObjects: sharedSelectedObjects,
@@ -4771,6 +4949,7 @@ function setupTheme() {
   $("followSystemTheme").onchange = () => applyTheme($("followSystemTheme").checked ? "system" : themeSelect.value);
   systemScheme.addEventListener("change", () => { if ($("followSystemTheme").checked) applyTheme("system", false); });
   applyTheme(saved, false);
+  return applyTheme;
 }
 
 const OBJECT_TYPE_LABELS = {
@@ -4799,14 +4978,29 @@ let activeModalCount = 0;
 let modalDialogSequence = 0;
 let modalFocusOrigin = null;
 
+function cleanupOrphanedInertState() {
+  if (document.querySelectorAll(".confirm-modal-overlay").length === 0) {
+    activeModalCount = 0;
+    for (const element of document.body.children) {
+      if (element.inert) {
+        element.inert = false;
+      }
+    }
+    const appShell = document.querySelector(".app-shell");
+    if (appShell && appShell.inert) {
+      appShell.inert = false;
+    }
+  }
+}
+
 function trapModalFocus(overlay) {
   if (activeModalCount === 0) modalFocusOrigin = document.activeElement;
   activeModalCount += 1;
-  const siblings = [...document.body.children].filter((element) => element !== overlay);
+  const siblings = [...document.body.children].filter((element) => element !== overlay && !element.classList?.contains("confirm-modal-overlay"));
   siblings.forEach((element) => {
     const lock = modalInertLocks.get(element);
     if (lock) lock.count += 1;
-    else modalInertLocks.set(element, { count: 1, originalInert: element.inert });
+    else modalInertLocks.set(element, { count: 1, originalInert: Boolean(element.inert) });
     element.inert = true;
   });
   const handleKey = (event) => {
@@ -4838,13 +5032,21 @@ function trapModalFocus(overlay) {
       const activeOverlay = [...document.querySelectorAll(".confirm-modal-overlay")].at(-1);
       const focusTarget = [...(activeOverlay?.querySelectorAll('button, input, select, textarea, a[href], [tabindex="0"]') || [])]
         .find((element) => !element.disabled && element.getClientRects().length);
-      focusTarget?.focus();
+      try { focusTarget?.focus(); } catch { /* ignore */ }
       return;
     }
+    cleanupOrphanedInertState();
     const focusOrigin = modalFocusOrigin;
     modalFocusOrigin = null;
-    if (focusOrigin?.isConnected && !focusOrigin.inert) focusOrigin.focus();
+    if (focusOrigin?.isConnected && !focusOrigin.inert && typeof focusOrigin.focus === "function") {
+      try { focusOrigin.focus(); } catch { /* ignore */ }
+    }
   };
+}
+
+// Native confirm() leaves Electron inputs unresponsive afterwards, so confirmations stay in-page.
+async function confirmAction(message, { title = "Confirm action", confirmLabel = "Continue", cancelLabel = "Cancel" } = {}) {
+  return await showConfirmModal({ title, message, buttons: [confirmLabel, cancelLabel], defaultButton: 1 }) === confirmLabel;
 }
 
 function showConfirmModal({ title, message, buttons, plan = null, defaultButton = 0 }) {
@@ -4867,9 +5069,13 @@ function showConfirmModal({ title, message, buttons, plan = null, defaultButton 
     const close = (value) => {
       if (closed) return;
       closed = true;
-      overlay.remove();
-      releaseFocus();
+      try { overlay.remove(); } catch { /* ignore */ }
+      try { releaseFocus(); } catch { /* ignore */ }
+      cleanupOrphanedInertState();
       resolve(value);
+    };
+    overlay.onclick = (e) => {
+      if (e.target === overlay) close(null);
     };
     overlay.querySelectorAll(".confirm-modal-btn").forEach((btn) => {
       btn.onclick = () => close(buttons[Number(btn.dataset.idx)]);
@@ -4877,7 +5083,13 @@ function showConfirmModal({ title, message, buttons, plan = null, defaultButton 
     overlay.addEventListener("keydown", (e) => {
       if (e.key === "Escape") close(null);
     });
-    overlay.querySelectorAll(".confirm-modal-btn")[defaultButton].focus();
+    try {
+      const allButtons = overlay.querySelectorAll(".confirm-modal-btn");
+      const target = (typeof defaultButton === "number" && allButtons[defaultButton]) ? allButtons[defaultButton] : allButtons[0];
+      target?.focus();
+    } catch {
+      // ignore
+    }
   });
 }
 
@@ -5070,7 +5282,7 @@ function setupCustomize() {
   }
 
   $("resetCustomize").onclick = async function () {
-    if (!confirm("Reset all customize settings to defaults?")) return;
+    if (!await confirmAction("Reset all customize settings to defaults?", { title: "Reset Settings", confirmLabel: "Reset" })) return;
     const restore = setButtonLoading(this, "Resetting…");
     try {
       showToast("Resetting script settings...", false);
@@ -5096,6 +5308,11 @@ function setupCustomize() {
         fontSizeRange.dispatchEvent(new Event("input"));
       }
       persistCurrentAppState();
+      const minimalistModeToggle = $("minimalistModeToggle");
+      if (minimalistModeToggle) {
+        minimalistModeToggle.checked = false;
+        minimalistModeToggle.dispatchEvent(new Event("change"));
+      }
       showToast("Settings reset to defaults");
     } catch (error) {
       showToast("Failed to reset: " + error.message, true);
@@ -5212,13 +5429,13 @@ function setupCustomize() {
   const SHORTCUT_CONFIG = {
     resolveObjects: {
       label:       "Resolve & Add Objects",
-      default:     "Ctrl+D",
+      default:     "Ctrl+Enter",
       description: "Parses pasted object names, looks up each one's real type and schema from the source database, then adds them to the working set.",
     },
     runActiveTab: {
       label:       "Run Active Tab Action",
       default:     "Ctrl+Enter",
-      description: "Triggers the primary 'go' button on whichever tab is active — Resolve & Add (Objects), Run Diff, Run Backup, or Run Deployment. Mirrors SSMS F5 (Execute) behavior, context-aware per tab.",
+      description: "Triggers the primary action button on whichever tab is active: Resolve & Add (Objects), Run Diff, Run Backup, Run Deployment, or Format (Formatter). Works even while an editor has focus.",
     },
     findInEditor: {
       label:       "Find in Editor",
@@ -5382,10 +5599,20 @@ function setupCustomize() {
   loadSettings();
 }
 
-function setupFontSelector() {
+function setupFontSelector(applyTheme) {
   const fontEl = document.getElementById("fontSelector");
   const sizeEl = document.getElementById("fontSizeRange");
   const sizeLabel = document.getElementById("fontSizeLabel");
+  const minimalistEl = document.getElementById("minimalistModeToggle");
+
+  function applyMinimalistMode(enabled, persist = true) {
+    document.body.classList.toggle("minimalist-mode", enabled);
+    if (minimalistEl) minimalistEl.checked = enabled;
+    if (persist) scheduleAppStateSave({ preferences: { minimalistMode: enabled } }, { delay: 0 });
+  }
+
+  applyMinimalistMode(appState?.preferences?.minimalistMode === true, false);
+  if (minimalistEl) minimalistEl.onchange = () => applyMinimalistMode(minimalistEl.checked);
 
   function applyFont(font, persist = true) {
     document.body.style.fontFamily = `'${font}', -apple-system, BlinkMacSystemFont, sans-serif`;
@@ -5409,6 +5636,22 @@ function setupFontSelector() {
 
   if (fontEl) fontEl.onchange = () => applyFont(fontEl.value);
   if (sizeEl) sizeEl.oninput = () => applyFontSize(Number(sizeEl.value));
+
+  const randomizeButton = $("randomizeAppearance");
+  if (randomizeButton) randomizeButton.onclick = () => {
+    // Use complete, contrast-checked palettes rather than arbitrary RGB colors.
+    const themes = (globalThis.PebloyThemes || []).filter((theme) => theme.id !== document.body.dataset.theme);
+    const readableFonts = ["Segoe UI", "Inter", "Space Grotesk", "Arial"];
+    const availableFonts = new Set(Array.from(fontEl?.options || [], (option) => option.value));
+    const fonts = readableFonts.filter((font) => availableFonts.has(font) && font !== fontEl?.value);
+    if (!themes.length || !fonts.length || !applyTheme) return;
+    const theme = themes[Math.floor(Math.random() * themes.length)];
+    const font = fonts[Math.floor(Math.random() * fonts.length)];
+    applyTheme(theme.id, false);
+    applyFont(font, false);
+    scheduleAppStateSave({ preferences: { theme: theme.id, fontFamily: font } }, { delay: 0, silent: false });
+    $("randomizeAppearanceResult").textContent = `${theme.label} · ${font}`;
+  };
 }
 
 function setupProfileImportExport() {
@@ -5476,14 +5719,20 @@ function downloadTextFile(fileName, content, mimeType = "text/plain") {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-async function setupFormatter() {
+let formatterSetupPromise = null;
+
+function setupFormatter() {
+  if (formatterSetupPromise) return formatterSetupPromise;
+  if (getFormatterWorkbench()) return Promise.resolve(getFormatterWorkbench());
+  formatterSetupPromise = initializeFormatter().finally(() => {
+    formatterSetupPromise = null;
+  });
+  return formatterSetupPromise;
+}
+
+async function initializeFormatter() {
   const host = $("formatterShell");
   if (!host) return;
-
-  if (getFormatterWorkbench()?.destroy) {
-    getFormatterWorkbench().destroy();
-    globalThis.pebloyFormatterWorkbench = null;
-  }
 
   if (!globalThis.PebloyFormatterWorkbench?.createFormatterWorkbench) {
     throw new Error("Formatter workbench assets failed to load.");
@@ -5493,6 +5742,7 @@ async function setupFormatter() {
     api,
     beginTaskProgress,
     buildTimestampFileSuffix,
+    confirmDiscard: () => confirmAction("Discard unsaved SQL changes?", { title: "Unsaved SQL", confirmLabel: "Discard Changes", cancelLabel: "Keep Editing" }),
     downloadTextFile,
     electronAPI: getElectronApi(),
     endTaskProgress,
@@ -5503,27 +5753,32 @@ async function setupFormatter() {
     resetTaskProgress,
     showToast,
     updateTaskProgress,
+    writeTextToClipboard,
   });
   requestAnimationFrame(() => getFormatterWorkbench()?.layout?.());
+  return getFormatterWorkbench();
 }
 
 function setupKeyboardShortcuts() {
+  // Capture phase so Monaco's own Ctrl+Enter (insert line) cannot swallow the action.
   document.addEventListener("keydown", (e) => {
     const sc = getShortcuts();
     const runBtnIds = { objects: "resolveAndAddObjects", diff: "runDiff", backup: "runBackup", deploy: "runDeployment", formatter: "formatterFormatBtn" };
-    if (matchesShortcut(e, sc.runActiveTab || "Ctrl+Enter")) {
-      e.preventDefault();
-      const btn = $(runBtnIds[getActiveTabName()]);
-      if (btn) btn.click();
-    }
-  });
+    if (e.defaultPrevented || e.isComposing || e.repeat || document.querySelector(".confirm-modal-overlay")) return;
+    if (!matchesShortcut(e, sc.runActiveTab || "Ctrl+Enter")) return;
+    e.preventDefault();
+    const btn = $(runBtnIds[getActiveTabName()]);
+    if (!btn || btn.disabled) return;
+    e.stopPropagation();
+    btn.click();
+  }, true);
 }
 
 async function start() {
   await loadPersistedAppState();
   tabInit();
-  setupTheme();
-  setupFontSelector();
+  const applyTheme = setupTheme();
+  setupFontSelector(applyTheme);
   setupPanelToggles({
     maximizeToggleId: "specifyToggle",
     wrapperId: "specifyWrap",
@@ -5588,7 +5843,7 @@ async function start() {
   };
 
   $("clearAllLogs").onclick = async function () {
-    if (!confirm("Delete all log files? This cannot be undone.")) return;
+    if (!await confirmAction("Delete all log files? This cannot be undone.", { title: "Delete Logs", confirmLabel: "Delete" })) return;
     const restore = setButtonLoading(this, "Clearing…");
     try {
       showToast("Clearing log files...", false);

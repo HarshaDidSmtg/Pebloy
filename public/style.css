@@ -452,7 +452,7 @@ button {
 input,
 select,
 textarea {
-  border: 1px solid var(--border);
+  border: 1px solid var(--muted);
   border-radius: var(--radius);
   padding: 0.4rem 0.65rem;
   background: var(--input-bg);
@@ -1887,6 +1887,8 @@ pre {
 }
 .shortcut-input {
   flex: 1;
+  min-width: 0;
+  width: 100%;
   font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
   font-size: 0.82rem;
   padding: 0.4rem 0.55rem;
@@ -1899,6 +1901,9 @@ pre {
   padding: 0;
   line-height: 1;
 }
+
+#shortcutsTable { table-layout: fixed; }
+.shortcut-label-cell, .shortcut-default-hint { overflow-wrap: anywhere; }
 .shortcut-reset:disabled { opacity: 0.35; cursor: not-allowed; }
 .shortcut-default-hint {
   font-size: 0.72rem;
@@ -1906,7 +1911,7 @@ pre {
 }
 .shortcut-default-hint code {
   font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--surface-2);
   padding: 0.05rem 0.3rem;
   border-radius: 3px;
   border: 1px solid var(--border);
@@ -1923,13 +1928,17 @@ pre {
   font-weight: 600;
   line-height: 1.3;
   color: var(--text-2);
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 4px;
   vertical-align: middle;
   letter-spacing: 0.02em;
 }
-button .kbd-badge { color: inherit; opacity: 0.75; }
+button .kbd-badge {
+  color: inherit;
+  background: transparent;
+  border-color: currentColor;
+}
 
 /* ── Customize tab ──────────────────────────────────────────────────────── */
 .settings-header {
@@ -2086,8 +2095,9 @@ button .kbd-badge { color: inherit; opacity: 0.75; }
 
 .toggle-switch input {
   opacity: 0;
-  width: 0;
-  height: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
   position: absolute;
 }
 
@@ -2095,7 +2105,7 @@ button .kbd-badge { color: inherit; opacity: 0.75; }
   position: absolute;
   inset: 0;
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--muted);
   border-radius: 1rem;
   transition: background 0.2s;
 }
@@ -2119,7 +2129,24 @@ button .kbd-badge { color: inherit; opacity: 0.75; }
 
 .toggle-switch input:checked + .toggle-slider::after {
   transform: translateX(1.2rem);
-  background: #fff;
+  background: var(--accent-fg);
+}
+
+.toggle-switch input:focus-visible + .toggle-slider {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.toggle-switch input:disabled + .toggle-slider {
+  background: var(--surface-3);
+  border-color: var(--muted);
+  cursor: not-allowed;
+}
+
+.toggle-switch input:disabled + .toggle-slider::after { background: var(--muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  .toggle-slider, .toggle-slider::after { transition: none; }
 }
 
 
@@ -2139,6 +2166,16 @@ button .kbd-badge { color: inherit; opacity: 0.75; }
 .update-status--ok    { color: var(--success); }
 .update-status--error { color: var(--danger); }
 .update-status--available { color: var(--accent); font-weight: 600; }
+
+.about-details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.35rem 1rem;
+  margin: 0.5rem 0 0.75rem;
+  font-size: 0.85rem;
+}
+.about-details dt { color: var(--muted); }
+.about-details dd { margin: 0; }
 
 .update-actions {
   display: flex;
@@ -3280,11 +3317,11 @@ button .kbd-badge { color: inherit; opacity: 0.75; }
 }
 
 .parallel-task-row.is-done {
-  border-color: rgba(78,201,176,0.3);
+  border-color: var(--success-ink);
 }
 
 .parallel-task-row.is-failed {
-  border-color: rgba(244,71,71,0.3);
+  border-color: var(--danger-ink);
 }
 
 /* Button to open the panel (shown in taskbar) */
@@ -3307,7 +3344,7 @@ button .kbd-badge { color: inherit; opacity: 0.75; }
 }
 .taskbar-tasks-btn .tasks-count {
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
   font-size: 0.7rem;
   font-weight: 700;
   width: 1.1rem;
@@ -3408,3 +3445,121 @@ button .kbd-badge { color: inherit; opacity: 0.75; }
 .log-badge-warn    { color: var(--warning-ink, var(--warning, #f0a500)); }
 .log-badge-info    { color: var(--text-2); }
 .log-badge-muted   { color: var(--muted, var(--text-2)); }
+
+/* Quiet component styling uses each theme's own colors and the selected UI font. */
+:root {
+  --ui-heading-size: 1rem;
+  --ui-label-size: 0.85rem;
+}
+
+:is(.panel-card, .customize-card, .card, .formatter-frame) {
+  border-color: color-mix(in srgb, var(--border) 65%, transparent);
+  box-shadow: none;
+}
+
+h2 {
+  font-size: var(--ui-heading-size);
+  font-weight: 500;
+  border-bottom-color: color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+:is(h3, .customize-section-title, .formatter-sidebar-header h3) {
+  font-size: var(--ui-label-size);
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+:is(.customize-card, .panel-card) > h3 { margin-top: 0; }
+
+button.btn-ghost {
+  border-color: transparent;
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+button.btn-ghost:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--border) 65%, transparent);
+  background: var(--ghost-hover-bg);
+  color: var(--text);
+}
+
+:is(button.btn-primary, .settings-actions .btn-primary) {
+  font-weight: 500;
+}
+
+.formatter-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0.5rem 0 0.85rem;
+  line-height: 1.6;
+}
+
+.formatter-shortcuts span { white-space: nowrap; }
+.formatter-shortcuts span:last-child { white-space: normal; }
+
+kbd {
+  display: inline-block;
+  font: inherit;
+  font-size: 0.9em;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.02rem 0.3rem;
+}
+
+/* Functional controls stay distinct even when decorative borders are subtle. */
+input[type="range"], input[type="radio"], progress { accent-color: var(--accent); }
+
+:is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+
+:is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:disabled:not(.btn-loading) {
+  opacity: 1;
+  color: var(--muted);
+  background: var(--surface-3);
+  border-color: var(--border);
+  filter: none;
+}
+
+button:hover:not(:disabled) { filter: none; }
+
+.formatter-chip input:disabled + span {
+  opacity: 1;
+  color: var(--muted);
+  background: var(--surface-3);
+}
+
+.formatter-drop-hint { opacity: 1; background: var(--surface-2); }
+
+/* Display-only casing: one rule covers all current and dynamically added UI.
+   CSS never changes DOM text, input values, editor models, or API payloads. */
+body.minimalist-mode {
+  --shadow-sm: none !important;
+  --shadow: none !important;
+  --shadow-lg: none !important;
+  --page-texture: none !important;
+  --header-glow: transparent !important;
+  --logo-shadow: none !important;
+  --button-hover-shadow: none !important;
+}
+
+body.minimalist-mode,
+body.minimalist-mode *,
+body.minimalist-mode *::before,
+body.minimalist-mode *::after,
+body.minimalist-mode input::placeholder,
+body.minimalist-mode textarea::placeholder {
+  text-transform: lowercase !important;
+  letter-spacing: normal !important;
+}
+
+body.minimalist-mode :is(h1, h2, h3, h4, .rail-group, th) {
+  font-weight: 500;
+}

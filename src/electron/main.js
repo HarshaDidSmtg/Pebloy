@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, shell, Menu, dialog, ipcMain } = require("electron");
+const { app, BrowserWindow, shell, Menu, dialog, ipcMain, clipboard } = require("electron");
 const fs = require("fs/promises");
 const path = require("path");
 const { fork } = require("child_process");
@@ -32,10 +32,24 @@ const fileVersions = new Map();
 const hasInstanceLock = app.requestSingleInstanceLock();
 if (!hasInstanceLock) app.quit();
 
+function isSameOriginOrLoopback(urlA, urlB) {
+  if (!urlA || !urlB) return false;
+  try {
+    const a = new URL(urlA);
+    const b = new URL(urlB);
+    if (a.origin === b.origin) return true;
+    const isLoopbackA = a.hostname === "127.0.0.1" || a.hostname === "localhost";
+    const isLoopbackB = b.hostname === "127.0.0.1" || b.hostname === "localhost";
+    return isLoopbackA && isLoopbackB && a.port === b.port && a.protocol === b.protocol;
+  } catch {
+    return false;
+  }
+}
+
 function handleTrusted(channel, handler) {
   ipcMain.handle(channel, (event, ...args) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame ||
-        new URL(event.senderFrame.url).origin !== appUrl) {
+        !isSameOriginOrLoopback(event.senderFrame.url, appUrl)) {
       throw new Error("Untrusted desktop request.");
     }
     return handler(event, ...args);
@@ -126,6 +140,12 @@ handleTrusted("formatter:overwrite", async (_event, options = {}) => {
   await writeFormatterFile(file.filePath, options.content);
   fileVersions.set(options.fileToken, createHash("sha256").update(options.content).digest("hex"));
   return { ...file, fileToken: options.fileToken };
+});
+
+handleTrusted("clipboard:writeText", (_event, text) => {
+  if (typeof text !== "string") throw new Error("Clipboard text must be a string.");
+  clipboard.writeText(text);
+  return true;
 });
 
 // ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   pickFile: (options = {}) => ipcRenderer.invoke("system:pickFile", options),
   saveFile: (options = {}) => ipcRenderer.invoke("formatter:saveAs", options),
   overwriteFile: (options = {}) => ipcRenderer.invoke("formatter:overwrite", options),
+  writeClipboardText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
   getVersion: () => ipcRenderer.invoke("app:getVersion"),
   checkForUpdates: () => ipcRenderer.invoke("updater:check"),
   downloadAndInstall: (url) => ipcRenderer.invoke("updater:download-and-install", url),

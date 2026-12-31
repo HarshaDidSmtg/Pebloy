@@ -40,7 +40,7 @@
   }
 
   function getManualEntryPlaceholderText(shortcuts = {}) {
-    const resolveObjects = shortcuts.resolveObjects || "Ctrl+D";
+    const resolveObjects = shortcuts.resolveObjects || "Ctrl+Enter";
     const findInEditor = shortcuts.findInEditor || "Ctrl+F";
     const replaceInEditor = shortcuts.replaceInEditor || "Ctrl+H";
     const uppercaseText = shortcuts.uppercaseText || "Ctrl+Shift+U";
@@ -57,7 +57,7 @@
   }
 
   function getManualEntryHelperText(shortcuts = {}) {
-    const resolveObjects = shortcuts.resolveObjects || "Ctrl+D";
+    const resolveObjects = shortcuts.resolveObjects || "Ctrl+Enter";
     const findInEditor = shortcuts.findInEditor || "Ctrl+F";
     const replaceInEditor = shortcuts.replaceInEditor || "Ctrl+H";
     const uppercaseText = shortcuts.uppercaseText || "Ctrl+Shift+U";

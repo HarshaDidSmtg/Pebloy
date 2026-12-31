@@ -264,6 +264,19 @@ describe("formatSqlAsync — large scripts", () => {
 });
 
 describe("formatInteractiveSql", () => {
+  it.each([
+    ["SELECT [a]]x  y] FROM dbo.T;", "SELECT [a]]x  y] FROM dbo.T;"],
+    ["SELECT N'first\r\nsecond' AS Value;\r\n", "SELECT N'first\r\nsecond' AS Value;\r\n"],
+    ["SELECT N'first\nsecond' AS Value;\r\nGO\r\nSELECT  2;\r\n", "SELECT N'first\nsecond' AS Value;\r\nGO\r\nSELECT 2;\r\n"],
+    ["SELECT [a]]x\r\ny] FROM dbo.T;\r\n", "SELECT [a]]x\r\ny] FROM dbo.T;\r\n"],
+    ["SELECT /* outer /* inner */ [x  y]\r\n end */  1;\r\n", "SELECT /* outer /* inner */ [x  y]\r\n end */ 1;\r\n"],
+    ["\uFEFFSELECT  1; -- keep  comment\r\nGO 2 -- batch\r\nSELECT  2;\r\n", "\uFEFFSELECT 1; -- keep  comment\r\nGO 2 -- batch\r\nSELECT 2;\r\n"],
+  ])("minifies without changing protected SQL tokens: %s", async (sql, expected) => {
+    const result = await formatInteractiveSql(sql, { mode: "minify" });
+    expect(result.formatted).toBe(expected);
+    expect((await formatInteractiveSql(result.formatted, { mode: "minify" })).formatted).toBe(expected);
+  });
+
   it("uses the interactive option set without changing generated-sql defaults", async () => {
     const result = await formatInteractiveSql("select getdate() from dbo.Test where a=1 and b=2", {
       dialect: "tsql",
