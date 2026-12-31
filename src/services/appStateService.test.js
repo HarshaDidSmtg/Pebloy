@@ -14,6 +14,14 @@ const { getAppState, saveAppState, DEFAULT_APP_STATE, DEFAULT_SHORTCUTS, DEFAULT
 beforeEach(() => { mockStore = {}; });
 
 describe("appStateService — shortcuts", () => {
+  it("defaults minimalist mode off and preserves it across partial saves", () => {
+    expect(getAppState().preferences.minimalistMode).toBe(false);
+    saveAppState({ preferences: { minimalistMode: true } });
+    saveAppState({ preferences: { fontSize: 16 } });
+    expect(getAppState().preferences.minimalistMode).toBe(true);
+    saveAppState({ preferences: { minimalistMode: false } });
+    expect(getAppState().preferences.minimalistMode).toBe(false);
+  });
   it("never restores the source-writing deploy mode", () => {
     saveAppState({ ui: { deployMode: "FormatAndExecuteSource", deployDestProfileId: "target-profile" } });
     const state = getAppState();
@@ -53,11 +61,20 @@ describe("appStateService — shortcuts", () => {
     }));
   });
 
-  it("uses Legacy deploy engine by default and drops retired same-source deploy override", () => {
-    saveAppState({ ui: { allowSameSource: true } });
+  it("drops the retired deploy engine and same-source deploy override", () => {
+    saveAppState({ ui: { allowSameSource: true, deployEngine: "DacFx" } });
     const state = getAppState();
-    expect(state.ui.deployEngine).toBe("Legacy");
+    expect(state.ui.deployEngine).toBeUndefined();
     expect(state.ui.allowSameSource).toBeUndefined();
+  });
+
+  it("defaults every action shortcut to Ctrl+Enter and migrates the old Ctrl+D default", () => {
+    expect(DEFAULT_SHORTCUTS.resolveObjects).toBe("Ctrl+Enter");
+    expect(DEFAULT_SHORTCUTS.runActiveTab).toBe("Ctrl+Enter");
+    saveAppState({ preferences: { shortcuts: { resolveObjects: "Ctrl+D" } } });
+    expect(getAppState().preferences.shortcuts.resolveObjects).toBe("Ctrl+Enter");
+    saveAppState({ preferences: { shortcuts: { resolveObjects: "Ctrl+R" } } });
+    expect(getAppState().preferences.shortcuts.resolveObjects).toBe("Ctrl+R");
   });
 
   it("saves a custom shortcut and reads it back", () => {

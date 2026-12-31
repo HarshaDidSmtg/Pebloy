@@ -399,7 +399,7 @@ async function formatTextAsync(text, formatterOptions, { onProgress = null } = {
 // identifiers, and comments pass through verbatim; runs of whitespace become
 // a single space. Line comments force a newline (the rest of the line would
 // otherwise be swallowed), and GO separators keep their own lines.
-function minifyBatch(sql) {
+function minifyBatch(sql, eol = "\n") {
   const text = String(sql || "");
   let out = "";
   let i = 0;
@@ -436,8 +436,15 @@ function minifyBatch(sql) {
     }
 
     if (ch === "[") {
-      let j = text.indexOf("]", i + 1);
-      j = j === -1 ? text.length : j + 1;
+      let j = i + 1;
+      while (j < text.length) {
+        if (text[j] === "]") {
+          if (text[j + 1] === "]") { j += 2; continue; }
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
       out += text.slice(i, j);
       i = j;
       continue;
@@ -446,14 +453,19 @@ function minifyBatch(sql) {
     if (ch === "-" && text[i + 1] === "-") {
       let j = text.indexOf("\n", i);
       if (j === -1) j = text.length;
-      out += text.slice(i, j).trimEnd() + "\n";
+      out += text.slice(i, j).replace(/\r$/, "") + eol;
       i = j;
       continue;
     }
 
     if (ch === "/" && text[i + 1] === "*") {
-      let j = text.indexOf("*/", i + 2);
-      j = j === -1 ? text.length : j + 2;
+      let depth = 1;
+      let j = i + 2;
+      while (j < text.length && depth > 0) {
+        if (text[j] === "/" && text[j + 1] === "*") { depth += 1; j += 2; continue; }
+        if (text[j] === "*" && text[j + 1] === "/") { depth -= 1; j += 2; continue; }
+        j += 1;
+      }
       out += text.slice(i, j);
       i = j;
       continue;
@@ -472,14 +484,15 @@ function minifyTextSync(text) {
 
   const chunks = [];
   for (const batch of splitGoBatches(input.body)) {
-    const minified = minifyBatch(batch.sql);
+    const minified = minifyBatch(batch.sql, input.eol);
     if (batch.separator === null) {
       if (minified) chunks.push(minified);
     } else {
-      chunks.push(minified ? `${minified}\n${batch.separator}` : batch.separator);
+      chunks.push(minified ? `${minified}${input.eol}${batch.separator}` : batch.separator);
     }
   }
-  const out = chunks.join("\n").replace(/\n/g, input.eol);
+  // Only generated separators use the document EOL; token contents stay verbatim.
+  const out = chunks.join(input.eol);
   return (input.bom ? "﻿" : "") + out + (input.trailingNewline ? input.eol : "");
 }
 

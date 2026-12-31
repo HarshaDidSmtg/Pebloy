@@ -260,6 +260,10 @@
       savedText: "",
       progressTimer: null,
     };
+    const listenerController = new AbortController();
+    const listen = (target, eventName, handler, options = {}) => {
+      target.addEventListener(eventName, handler, { ...options, signal: listenerController.signal });
+    };
 
     const optionMetadata = optionMetadataById(capabilities);
     const optionDefaults = defaultOptionsFromCapabilities(capabilities);
@@ -461,8 +465,14 @@
       context.resetTaskProgress("formatter");
     }
 
-    function loadTextIntoEditor(text, file = {}) {
-      if (currentText() !== session.savedText && !window.confirm("Discard unsaved SQL changes?")) return;
+    async function confirmDiscard() {
+      return typeof context.confirmDiscard === "function"
+        ? context.confirmDiscard()
+        : window.confirm("Discard unsaved SQL changes?");
+    }
+
+    async function loadTextIntoEditor(text, file = {}) {
+      if (currentText() !== session.savedText && !await confirmDiscard()) return;
       session.savedText = text;
       setModelText(monaco, mainModel, text);
       setModelText(monaco, originalModel, text);
@@ -478,8 +488,8 @@
       );
     }
 
-    function clearEditor() {
-      if (currentText() !== session.savedText && !window.confirm("Discard unsaved SQL changes?")) return false;
+    async function clearEditor() {
+      if (currentText() !== session.savedText && !await confirmDiscard()) return false;
       session.savedText = "";
       session.fileName = "";
       session.filePath = "";
@@ -501,7 +511,7 @@
           initialPath: session.filePath,
           filters: FILE_FILTERS,
         });
-        if (file) loadTextIntoEditor(file.content || "", file);
+        if (file) await loadTextIntoEditor(file.content || "", file);
         return;
       }
       fileInput.click();
@@ -568,20 +578,22 @@
       context.showToast(`Saved ${session.fileName}`);
     }
 
-    async function formatCurrentSql() {
+    async function formatCurrentSql(mode = "format") {
       const beforeText = currentText();
       if (!beforeText.trim()) {
-        context.showToast("Nothing to format", true);
+        context.showToast(mode === "minify" ? "Nothing to minify" : "Nothing to format", true);
         return;
       }
 
-      beginBusy(`Formatting ${countLines(beforeText).toLocaleString()} lines locally…`);
+      const actionLabel = mode === "minify" ? "Minifying" : "Formatting";
+      beginBusy(`${actionLabel} ${countLines(beforeText).toLocaleString()} lines locally…`);
       try {
         const result = await context.api("/api/format", {
           method: "POST",
           body: JSON.stringify({
             sql: beforeText,
             dialect: state.dialect,
+            mode,
             options: state.options,
           }),
         });
@@ -590,16 +602,17 @@
         setModelText(monaco, originalModel, beforeText);
         setModelText(monaco, mainModel, result.formatted || "");
         updateEditorMode();
-        updateStatus(`Formatted ${countLines(result.formatted || "").toLocaleString()} lines in ${result.durationMs} ms`);
-        endBusy(true, "Formatting");
+        const actionPast = mode === "minify" ? "Minified" : "Formatted";
+        updateStatus(`${actionPast} ${countLines(result.formatted || "").toLocaleString()} lines in ${result.durationMs} ms`);
+        endBusy(true, actionLabel);
         if ((result.formatted || "") === beforeText) {
-          context.showToast("SQL already matched the selected local style");
+          context.showToast(mode === "minify" ? "SQL is already minified" : "SQL already matched the selected local style");
         } else {
-          context.showToast("SQL formatted locally");
+          context.showToast(mode === "minify" ? "SQL minified locally" : "SQL formatted locally");
         }
       } catch (error) {
-        endBusy(false, "Formatting");
-        context.showToast(`Formatting failed: ${error.message}`, true);
+        endBusy(false, actionLabel);
+        context.showToast(`${actionLabel} failed: ${error.message}`, true);
       }
     }
 
@@ -612,9 +625,9 @@
         event.preventDefault();
         stage.classList.remove("is-drop-target");
       };
-      ["dragenter", "dragover"].forEach((eventName) => stage.addEventListener(eventName, onDrag));
-      ["dragleave", "drop"].forEach((eventName) => stage.addEventListener(eventName, onDragLeave));
-      stage.addEventListener("drop", async (event) => {
+      ["dragenter", "dragover"].forEach((eventName) => listen(stage, eventName, onDrag));
+      ["dragleave", "drop"].forEach((eventName) => listen(stage, eventName, onDragLeave));
+      listen(stage, "drop", async (event) => {
         event.preventDefault();
         const file = event.dataTransfer?.files?.[0];
         if (!file) return;
@@ -622,7 +635,7 @@
           context.showToast("Drop a .sql or .txt file", true);
           return;
         }
-        loadTextIntoEditor(await file.text(), { fileName: file.name, filePath: file.path || "" });
+        await loadTextIntoEditor(await file.text(), { fileName: file.name, filePath: file.path || "" });
       });
     }
 
@@ -635,7 +648,7 @@
         const details = document.createElement("details");
         details.className = "formatter-option-group";
         details.open = state.sections[group.id] !== false;
-        details.addEventListener("toggle", () => {
+        listen(details, "toggle", () => {
           state.sections[group.id] = details.open;
           persist(0);
         });
@@ -690,7 +703,7 @@
             input.type = "checkbox";
             input.checked = Boolean(state.options[option.id]);
             input.className = "formatter-checkbox";
-            input.addEventListener("change", () => {
+            listen(input, "change", () => {
               state.options[option.id] = Boolean(input.checked);
               persist();
             });
@@ -702,7 +715,7 @@
             input.max = option.max;
             input.step = option.step || 1;
             input.value = state.options[option.id];
-            input.addEventListener("change", () => {
+            listen(input, "change", () => {
               state.options[option.id] = normalizeOptionValue(optionMetadata.get(option.id), input.value);
               input.value = state.options[option.id];
               persist();
@@ -716,7 +729,7 @@
               input.appendChild(optionEl);
             }
             input.value = state.options[option.id];
-            input.addEventListener("change", () => {
+            listen(input, "change", () => {
               state.options[option.id] = normalizeOptionValue(optionMetadata.get(option.id), input.value);
               persist();
             });
@@ -808,83 +821,110 @@
       syncToggles();
     }
 
-    document.getElementById("formatterOpenBtn").addEventListener("click", () => {
+    listen(document.getElementById("formatterOpenBtn"), "click", () => {
       openViaDialog().catch((error) => context.showToast(`Open failed: ${error.message}`, true));
     });
-    document.getElementById("formatterSaveBtn").addEventListener("click", () => {
+    listen(document.getElementById("formatterSaveBtn"), "click", () => {
       saveCurrent().catch((error) => context.showToast(`Save failed: ${error.message}`, true));
     });
-    document.getElementById("formatterSaveAsBtn").addEventListener("click", () => {
+    listen(document.getElementById("formatterSaveAsBtn"), "click", () => {
       saveAs().catch((error) => context.showToast(`Save failed: ${error.message}`, true));
     });
-    document.getElementById("formatterCopyBtn").addEventListener("click", () => {
-      const text = currentText();
+    let isCopying = false;
+    listen(document.getElementById("formatterCopyBtn"), "click", async () => {
+      if (isCopying) return;
+      const editor = activeEditor();
+      const selection = editor?.getSelection();
+      let text = "";
+      if (selection && !selection.isEmpty()) {
+        text = editor.getModel()?.getValueInRange(selection) || "";
+      }
+      if (!text) {
+        text = currentText();
+      }
       if (!text) {
         context.showToast("Nothing to copy", true);
         return;
       }
-      navigator.clipboard.writeText(text).then(
-        () => context.showToast("Copied SQL"),
-        () => context.showToast("Copy failed", true)
-      );
+      isCopying = true;
+      try {
+        await context.writeTextToClipboard(text);
+        updateStatus(`Copied ${text.length.toLocaleString()} characters to the clipboard`);
+        context.showToast("Copied SQL");
+      } catch (error) {
+        updateStatus("Copy failed. The editor is still ready to use.");
+        context.showToast(error.message || "Copy failed", true);
+      } finally {
+        isCopying = false;
+      }
     });
-    document.getElementById("formatterClearBtn").addEventListener("click", () => {
-      if (!clearEditor()) return;
+    listen(document.getElementById("formatterClearBtn"), "click", async () => {
+      if (!await clearEditor()) return;
       updateStatus("Interactive formatter is ready. All processing stays local to Pebloy.");
       context.showToast("Formatter cleared");
     });
-    document.getElementById("formatterFindBtn").addEventListener("click", () => {
+    listen(document.getElementById("formatterFindBtn"), "click", () => {
       activeEditor().getAction("actions.find")?.run();
     });
-    document.getElementById("formatterReplaceBtn").addEventListener("click", () => {
+    listen(document.getElementById("formatterReplaceBtn"), "click", () => {
       activeEditor().getAction("editor.action.startFindReplaceAction")?.run();
     });
-    document.getElementById("formatterFormatBtn").addEventListener("click", () => {
-      formatCurrentSql();
+    listen(document.getElementById("formatterMinifyBtn"), "click", () => {
+      formatCurrentSql("minify");
     });
+    listen(document.getElementById("formatterFormatBtn"), "click", () => {
+      formatCurrentSql("format");
+    });
+    // Capture before Monaco's Format Document command and reuse the toolbar action.
+    listen(stage, "keydown", (event) => {
+      if (event.isComposing || event.repeat || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.key.toLowerCase() !== "f") return;
+      event.preventDefault();
+      event.stopPropagation();
+      document.getElementById("formatterFormatBtn")?.click();
+    }, { capture: true });
     document.querySelectorAll("[data-formatter-preset]").forEach((button) => {
-      button.addEventListener("click", () => applyPreset(button.dataset.formatterPreset));
+      listen(button, "click", () => applyPreset(button.dataset.formatterPreset));
     });
 
-    compareToggle.addEventListener("change", () => {
+    listen(compareToggle, "change", () => {
       state.compareMode = compareToggle.checked;
       updateEditorMode();
       persist(0);
     });
-    inlineToggle.addEventListener("change", () => {
+    listen(inlineToggle, "change", () => {
       state.inlineDiff = inlineToggle.checked;
       applyEditorOptions();
       updateEditorMode();
       persist(0);
     });
-    wrapToggle.addEventListener("change", () => {
+    listen(wrapToggle, "change", () => {
       state.editor.wordWrap = wrapToggle.checked;
       applyEditorOptions();
       persist(0);
     });
-    minimapToggle.addEventListener("change", () => {
+    listen(minimapToggle, "change", () => {
       state.editor.minimapEnabled = minimapToggle.checked;
       applyEditorOptions();
       persist(0);
     });
-    lineNumbersToggle.addEventListener("change", () => {
+    listen(lineNumbersToggle, "change", () => {
       state.editor.lineNumbers = lineNumbersToggle.checked;
       applyEditorOptions();
       persist(0);
     });
 
-    fileInput.addEventListener("change", async () => {
+    listen(fileInput, "change", async () => {
       const file = fileInput.files?.[0];
       if (!file) return;
       fileInput.value = "";
-      loadTextIntoEditor(await file.text(), { fileName: file.name, filePath: file.path || "" });
+      await loadTextIntoEditor(await file.text(), { fileName: file.name, filePath: file.path || "" });
     });
 
     mainModel.onDidChangeContent(() => {
       updateMetrics();
     });
 
-    window.addEventListener("beforeunload", (event) => {
+    listen(window, "beforeunload", (event) => {
       if (currentText() === session.savedText) return;
       event.preventDefault();
       event.returnValue = "";
@@ -900,17 +940,17 @@
     dropHint.textContent = "Drop a .sql or .txt file here, or open one from disk. Search, replace, folding, bracket matching, multiple cursors, and undo/redo are all local.";
 
     let resizeActive = false;
-    resizer.addEventListener("mousedown", (event) => {
+    listen(resizer, "mousedown", (event) => {
       resizeActive = true;
       event.preventDefault();
     });
-    window.addEventListener("mousemove", (event) => {
+    listen(window, "mousemove", (event) => {
       if (!resizeActive) return;
       const shellBounds = shell.getBoundingClientRect();
       const nextWidth = shellBounds.right - event.clientX;
       setSidebarWidth(nextWidth);
     });
-    window.addEventListener("mouseup", () => {
+    listen(window, "mouseup", () => {
       if (resizeActive) persist(0);
       resizeActive = false;
     });
@@ -930,6 +970,7 @@
     return {
       applyPersistedState,
       destroy() {
+        listenerController.abort();
         themeObserver.disconnect();
         resizeObserver.disconnect();
         clearInterval(session.progressTimer);

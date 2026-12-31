@@ -4,6 +4,177 @@ const path = require("path");
 
 const selectedObject = { objectType: "VIEW", schemaName: "dbo", objectName: "Fixture" };
 
+test("minimalist lowercase mode applies, persists, and resets", async ({ page }, testInfo) => {
+  await page.goto("/");
+  await page.locator('[data-tab="customize"]').click();
+  const toggle = page.locator("#minimalistModeToggle");
+  const toggleSwitch = page.locator(".toggle-switch").filter({ has: toggle });
+  if (await toggle.isChecked()) await toggleSwitch.click();
+  const saved = page.waitForResponse((response) => response.url().endsWith("/api/app-state") &&
+    response.request().method() === "PUT" && response.request().postDataJSON().preferences?.minimalistMode === true);
+  await toggleSwitch.click();
+  await saved;
+  await expect(page.locator(".brand-copy h1")).toHaveCSS("text-transform", "lowercase");
+  await expect(page.locator(".rail-group").first()).toHaveCSS("text-transform", "lowercase");
+  await page.locator("#defaultBackupPath").fill("C:\\Backup\\MixedCase");
+  await expect(page.locator("#defaultBackupPath")).toHaveCSS("text-transform", "lowercase");
+  await expect(page.locator("#defaultBackupPath")).toHaveValue("C:\\Backup\\MixedCase");
+  await expect(page.locator("#fontSelector")).toHaveCSS("text-transform", "lowercase");
+  await expect(page.locator("#fontSelector option").first()).toHaveCSS("text-transform", "lowercase");
+  expect(await page.locator("body *").evaluateAll((elements) => elements.filter((element) =>
+    getComputedStyle(element).textTransform !== "lowercase").map((element) => element.tagName))).toEqual([]);
+  await page.reload();
+  await page.locator('[data-tab="customize"]').click();
+  await expect(toggle).toBeChecked();
+  await expect(page.locator(".brand-copy h1")).toHaveCSS("text-transform", "lowercase");
+  await page.screenshot({ path: testInfo.outputPath("minimalist-settings.png"), fullPage: true });
+  await page.locator('[data-tab="formatter"]').click();
+  const editor = page.locator("#formatterEditorStage .monaco-editor:visible").first();
+  await expect(editor).toBeVisible();
+  await expect(editor.locator(".view-lines")).toHaveCSS("text-transform", "lowercase");
+  const sql = "SELECT N'MixedCase' AS [MyColumn];";
+  await editor.locator("textarea").focus();
+  await page.keyboard.insertText(sql);
+  const formatRequest = page.waitForRequest((request) => request.url().endsWith("/api/format") && request.method() === "POST");
+  const formatResponse = page.waitForResponse((response) => response.url().endsWith("/api/format") && response.request().method() === "POST");
+  await page.locator("#formatterMinifyBtn").click();
+  expect((await formatRequest).postDataJSON().sql).toBe(sql);
+  const result = await (await formatResponse).json();
+  expect(result.formatted).toContain("N'MixedCase'");
+  expect(result.formatted).toContain("[MyColumn]");
+  await expect(editor.locator(".view-lines")).toContainText("MixedCase");
+  await page.locator('[data-tab="customize"]').click();
+  await page.locator("#resetCustomize").click();
+  await page.getByRole("dialog", { name: "Reset Settings" }).getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(toggle).not.toBeChecked();
+  await expect(page.locator("body")).not.toHaveClass(/minimalist-mode/);
+  await page.locator('[data-tab="formatter"]').click();
+  await expect(editor.locator(".view-lines")).toHaveCSS("text-transform", "none");
+  await expect(editor.locator(".view-lines")).toContainText("MixedCase");
+  await page.reload();
+  await expect(page.locator("body")).not.toHaveClass(/minimalist-mode/);
+});
+
+test("randomize appearance changes and saves a readable palette and font together", async ({ page }, testInfo) => {
+  let stored = { preferences: { theme: "system", fontFamily: "Inter", fontSize: 16, minimalistMode: true } };
+  await page.route(/\/api\/app-state$/, (route) => {
+    if (route.request().method() === "PUT") {
+      const patch = route.request().postDataJSON();
+      stored = { ...stored, ...patch, preferences: { ...stored.preferences, ...patch.preferences } };
+    }
+    return route.fulfill({ json: stored });
+  });
+  await page.goto("/");
+  await page.locator('[data-tab="customize"]').click();
+  await expect(page.locator("#minimalistModeToggle")).toHaveAccessibleName(/MAKE EVERYTHING small/);
+  const randomize = page.getByRole("button", { name: "Randomize Appearance" });
+  let previousTheme = await page.locator("body").getAttribute("data-theme");
+  let previousFont = await page.locator("#fontSelector").inputValue();
+  const themeIds = await page.evaluate(() => PebloyThemes.map((theme) => theme.id));
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const saved = page.waitForResponse((response) => response.url().endsWith("/api/app-state") &&
+      response.request().method() === "PUT" && response.request().postDataJSON().preferences?.fontFamily &&
+      response.request().postDataJSON().preferences?.theme);
+    await randomize.click();
+    const response = await saved;
+    expect(response.ok()).toBe(true);
+    const preferences = response.request().postDataJSON().preferences;
+    expect(Object.keys(preferences).sort()).toEqual(["fontFamily", "theme"]);
+    expect(themeIds).toContain(preferences.theme);
+    expect(["Segoe UI", "Inter", "Space Grotesk", "Arial"]).toContain(preferences.fontFamily);
+    expect(preferences.theme).not.toBe(previousTheme);
+    expect(preferences.fontFamily).not.toBe(previousFont);
+    await expect(page.locator("body")).toHaveAttribute("data-theme", preferences.theme);
+    await expect(page.locator("#fontSelector")).toHaveValue(preferences.fontFamily);
+    await expect(page.locator("#randomizeAppearanceResult")).toContainText(preferences.fontFamily);
+    await expect(page.locator("#followSystemTheme")).not.toBeChecked();
+    previousTheme = preferences.theme;
+    previousFont = preferences.fontFamily;
+  }
+  await page.reload();
+  await page.locator('[data-tab="customize"]').click();
+  await expect(page.locator("body")).toHaveAttribute("data-theme", previousTheme);
+  await expect(page.locator("#fontSelector")).toHaveValue(previousFont);
+  await expect(page.locator("#fontSizeRange")).toHaveValue("16");
+  await expect(page.locator("#minimalistModeToggle")).toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("randomized-appearance.png"), fullPage: true });
+});
+
+test("formatter shortcuts format and preserve code through select copy paste in both views", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  await page.locator('[data-tab="formatter"]').click();
+  const sql = "SELECT N'MixedCase' AS [MyColumn];";
+  let editor = page.locator("#formatterMonacoEditor .monaco-editor");
+  await expect(editor).toBeVisible();
+  await editor.locator("textarea").focus();
+  await page.keyboard.insertText(sql);
+  const response = page.waitForResponse((response) => response.url().endsWith("/api/format") && response.request().method() === "POST");
+  await page.keyboard.press("Alt+Shift+F");
+  const formatted = await response;
+  expect(formatted.request().postDataJSON().sql).toBe(sql);
+  const result = await formatted.json();
+  await expect(editor.locator(".view-lines")).toContainText("MixedCase");
+  for (const compare of [false, true]) {
+    if (compare) {
+      await page.locator("#formatterCompareToggle").check();
+      editor = page.locator("#formatterMonacoDiff .monaco-diff-editor .editor.modified .monaco-editor");
+    }
+    await expect(editor).toBeVisible();
+    await editor.locator("textarea").focus();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(result.formatted);
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Control+v");
+    await expect(editor.locator(".view-lines")).toContainText("MixedCase");
+  }
+  // Editor-only shortcuts must not hijack a settings input.
+  await page.locator('[data-tab="customize"]').click();
+  await page.locator("#defaultBackupPath").fill("C:\\MixedCase");
+  await page.locator("#defaultBackupPath").press("Control+a");
+  await page.keyboard.insertText("D:\\Backup");
+  await expect(page.locator("#defaultBackupPath")).toHaveValue("D:\\Backup");
+});
+
+test("quiet controls follow every theme and selected font", async ({ page }, testInfo) => {
+  await page.goto("/");
+  await page.locator('[data-tab="customize"]').click();
+  const themes = await page.locator("#themeSelect option").evaluateAll((options) => options.map((option) => option.value));
+  for (const theme of themes) {
+    await page.locator("#themeSelect").selectOption(theme);
+    await expect(page.locator("body")).toHaveAttribute("data-theme", theme);
+    const styles = await page.locator(".customize-card").first().evaluate((card) => {
+      const probe = document.createElement("div");
+      probe.style.borderColor = "color-mix(in srgb, var(--border) 65%, transparent)";
+      probe.style.backgroundColor = "var(--accent)";
+      document.body.appendChild(probe);
+      const expected = getComputedStyle(probe);
+      const result = { border: getComputedStyle(card).borderColor, expectedBorder: expected.borderColor,
+        primary: getComputedStyle(document.getElementById("saveAllSettings")).backgroundColor, accent: expected.backgroundColor };
+      probe.remove();
+      return result;
+    });
+    expect(styles.border).toBe(styles.expectedBorder);
+    // Theme changes animate the button background for 120ms.
+    await expect(page.locator("#saveAllSettings")).toHaveCSS("background-color", styles.accent);
+  }
+  const fonts = await page.locator("#fontSelector option").evaluateAll((options) => options.map((option) => option.value));
+  for (const font of fonts) {
+    await page.locator("#fontSelector").selectOption(font);
+    const families = await page.evaluate(() => [document.body, document.querySelector("#tab-customize h2"), document.getElementById("resetCustomize")].map((element) => getComputedStyle(element).fontFamily));
+    expect(families[0]).toContain(font);
+    expect(new Set(families).size).toBe(1);
+  }
+  await page.locator("#fontSelector").selectOption("JetBrains Mono");
+  await page.locator("#themeSelect").selectOption("sepia");
+  await page.keyboard.press("Tab");
+  await page.locator("#resetCustomize").focus();
+  await expect(page.locator("#resetCustomize")).toHaveCSS("outline-style", "solid");
+  await page.screenshot({ path: testInfo.outputPath("quiet-settings.png"), fullPage: true });
+});
+
 // Builds a report with the production diff engine; artifact paths point at a temp folder.
 function buildEngineDiffReport(objects) {
   const fixtureRoot = path.join(os.tmpdir(), "pebloy-diff-fixture");
@@ -40,6 +211,75 @@ test("app logo loads and has stable dimensions", async ({ page }, testInfo) => {
 });
 
 for (const themeId of ["pebloy-light", "pebloy-dark", "porcelain", "graphite", "sepia", "spiderman", "monochrome"]) {
+  test(`theme controls ${themeId} have readable states and keyboard focus`, async ({ page }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/");
+    await page.locator('[data-tab="customize"]').click();
+    await page.locator("#themeSelect").selectOption(themeId);
+    const toggle = page.locator("#minimalistModeToggle");
+    const switchLabel = page.locator(".toggle-switch").filter({ has: toggle });
+    if (await toggle.isChecked()) await switchLabel.click();
+    const inspect = () => page.evaluate(() => {
+      const style = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
+      const ratio = (a, b) => {
+        const luminance = (color) => color.match(/[\d.]+/g).slice(0, 3).map(Number).map((value) => {
+          const channel = value / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+        const values = [luminance(a), luminance(b)].sort((a, b) => b - a);
+        return (values[0] + 0.05) / (values[1] + 0.05);
+      };
+      const slider = style("#minimalistModeToggle + .toggle-slider");
+      const thumb = style("#minimalistModeToggle + .toggle-slider", "::after");
+      const surface = style(".customize-card").backgroundColor;
+      const field = style("#defaultBackupPath");
+      const placeholder = style("#defaultBackupPath", "::placeholder");
+      return {
+        thumb: ratio(thumb.backgroundColor, slider.backgroundColor),
+        boundary: ratio(slider.borderColor, surface),
+        fieldBoundary: ratio(field.borderColor, field.backgroundColor),
+        fieldText: ratio(field.color, field.backgroundColor),
+        placeholder: ratio(placeholder.color, field.backgroundColor),
+        focus: ratio(slider.outlineColor, surface),
+        outline: slider.outlineStyle,
+        accent: style("#fontSizeRange").accentColor,
+        expectedAccent: style("#minimalistModeToggle").accentColor,
+        overflow: [...document.querySelectorAll("body *")].filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.right > innerWidth + 1;
+        }).map((element) => `${element.tagName}#${element.id}.${element.className}`).slice(0, 12),
+      };
+    });
+    await expect.poll(async () => {
+      const values = await inspect();
+      return values.thumb >= 3 && values.boundary >= 3 && values.fieldBoundary >= 3;
+    }).toBe(true);
+    let values = await inspect();
+    expect(values.thumb).toBeGreaterThanOrEqual(3);
+    expect(values.boundary).toBeGreaterThanOrEqual(3);
+    expect(values.fieldBoundary).toBeGreaterThanOrEqual(3);
+    expect(values.fieldText).toBeGreaterThanOrEqual(4.5);
+    expect(values.placeholder).toBeGreaterThanOrEqual(4.5);
+    expect(values.accent).toBe(values.expectedAccent);
+    await switchLabel.click();
+    await expect(toggle).toBeChecked();
+    await expect.poll(async () => (await inspect()).thumb).toBeGreaterThanOrEqual(3);
+    await page.keyboard.press("Tab");
+    await toggle.focus();
+    values = await inspect();
+    expect(values.outline).toBe("solid");
+    expect(values.focus).toBeGreaterThanOrEqual(3);
+    // Enabled + disabled text and any horizontal overflow are checked on the real settings screen.
+    const disabledStyle = await page.locator("#shortcutsTable .shortcut-reset").first().evaluate((button) => {
+      button.disabled = true;
+      return { opacity: getComputedStyle(button).opacity, color: getComputedStyle(button).color };
+    });
+    expect(disabledStyle.opacity).toBe("1");
+    expect(values.overflow).toEqual([]);
+    await page.locator("#themeSelect").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath(`${themeId}-controls.png`) });
+  });
+
   test(`workspace theme ${themeId} persists and styles the SQL editor`, async ({ page }, testInfo) => {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -113,8 +353,8 @@ for (const themeId of ["pebloy-light", "pebloy-dark", "porcelain", "graphite", "
       for (const color of syntaxColors) expect(new Set(color.match(/\d+/g)).size).toBe(1);
     }
     await page.screenshot({ path: testInfo.outputPath(`${themeId}-formatter.png`), fullPage: true });
-    page.once("dialog", (dialog) => dialog.accept());
     await page.locator("#formatterClearBtn").click();
+    await page.getByRole("dialog", { name: "Unsaved SQL" }).getByRole("button", { name: "Discard Changes" }).click();
     await page.locator('[data-tab="customize"]').click();
     const nextTheme = themeId === "pebloy-light" ? "pebloy-dark" : "pebloy-light";
     await picker.selectOption(nextTheme);
@@ -585,6 +825,112 @@ test("loading dependency modal focuses an enabled control and restores focus", a
   await expect(page.locator(".app-shell")).not.toHaveAttribute("inert", "");
 });
 
+test("dependency modal stays responsive with thousands of dependencies", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    const dependencies = Array.from({ length: 6000 }, (_unused, index) => ({
+      objectType: "VIEW", schemaName: "dbo", objectName: `Dep${String(index).padStart(5, "0")}`,
+      modifiedDate: "2026-01-01T00:00:00Z", parentObjects: [{ objectType: "PROCEDURE", schemaName: "dbo", objectName: "Root" }],
+    }));
+    window.pendingDependencies = showDependencyPickerModal({
+      dependencies: [], requestedCount: 1, timeWindow: null, loadCandidates: async () => ({ dependencies, requestedCount: 1 }),
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Fetch Dependencies" });
+  await expect(dialog.locator(".dependency-modal-count")).toContainText("Showing 6000 objects");
+  await expect(dialog.locator("tbody input[type=checkbox]")).toHaveCount(200);
+  await expect(dialog.locator(".dependency-modal-count")).toContainText("6000 selected total");
+
+  const table = dialog.locator(".dependency-modal-table table");
+  await table.evaluate((element) => { element.dataset.stamp = "kept"; });
+  await dialog.locator("tbody input[type=checkbox]").first().uncheck();
+  await expect(dialog.locator(".dependency-modal-count")).toContainText("5999 selected total");
+  await expect(table).toHaveAttribute("data-stamp", "kept");
+
+  await dialog.getByRole("button", { name: "Deselect All" }).click();
+  await expect(dialog.locator(".dependency-modal-count")).toContainText("0 selected total");
+  await dialog.getByRole("button", { name: "Select All", exact: true }).click();
+  await expect(dialog.locator(".dependency-modal-count")).toContainText("6000 selected total");
+
+  await dialog.getByRole("button", { name: /Show 200 more/ }).click();
+  await expect(dialog.locator("tbody input[type=checkbox]")).toHaveCount(400);
+  await dialog.locator("#dependencySearchInput").fill("Dep05999");
+  await expect(dialog.locator("tbody input[type=checkbox]")).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Import Selected" }).click();
+  expect(await page.evaluate(() => window.pendingDependencies.then((items) => items.length))).toBe(6000);
+});
+
+test("all dependencies can be loaded when the time window scope is empty", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    const timeWindow = { minDate: new Date("2026-04-09T00:00:00Z"), maxDate: new Date("2026-11-23T00:00:00Z") };
+    window.pendingDependencies = showDependencyPickerModal({
+      dependencies: [], requestedCount: 1, timeWindow,
+      loadCandidates: async (scope) => ({
+        requestedCount: 1,
+        dependencies: scope === "allDependencies"
+          ? [{ objectType: "VIEW", schemaName: "dbo", objectName: "OldDep", modifiedDate: "2020-01-01T00:00:00Z" }] : [],
+      }),
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Fetch Dependencies" });
+  await expect(dialog.locator(".dependency-modal-count")).toContainText("Showing 0 objects");
+  const allScope = dialog.getByLabel(/All dependencies/);
+  await expect(allScope).toBeEnabled();
+  await allScope.check();
+  await expect(dialog.locator(".dependency-modal-count")).toContainText("Showing 1 object");
+  await expect(dialog.getByLabel(/All dependencies \(1\)/)).toBeChecked();
+});
+
+test("Ctrl+Enter runs the active tab's action button, even from an editor", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    window.actionClicks = {};
+    for (const id of ["resolveAndAddObjects", "runDiff", "runBackup", "runDeployment", "formatterFormatBtn"]) {
+      document.getElementById(id).addEventListener("click", (event) => {
+        window.actionClicks[id] = (window.actionClicks[id] || 0) + 1;
+        event.stopImmediatePropagation();
+      }, true);
+    }
+  });
+  for (const id of ["resolveAndAddObjects", "runDiff", "runBackup", "runDeployment", "formatterFormatBtn"]) {
+    await expect(page.locator(`#${id} .kbd-badge`)).toHaveText("Ctrl+Enter");
+  }
+
+  for (const [tab, id] of [["diff", "runDiff"], ["backup", "runBackup"], ["deploy", "runDeployment"]]) {
+    await page.locator(`[data-tab="${tab}"]`).click();
+    await page.keyboard.press("Control+Enter");
+    await expect.poll(() => page.evaluate((key) => window.actionClicks[key], id)).toBe(1);
+  }
+
+  await page.locator('[data-tab="objects"]').click();
+  const manualEditor = page.locator("#specifyWrap .monaco-editor:visible").first();
+  await manualEditor.locator("textarea").focus();
+  await page.keyboard.insertText("dbo.Fixture");
+  await page.keyboard.press("Control+Enter");
+  await expect.poll(() => page.evaluate(() => window.actionClicks.resolveAndAddObjects)).toBe(1);
+
+  await page.locator('[data-tab="formatter"]').click();
+  const formatterEditor = page.locator("#formatterEditorStage .monaco-editor:visible").first();
+  await formatterEditor.locator("textarea").focus();
+  await page.keyboard.insertText("select 1");
+  await page.keyboard.press("Control+Enter");
+  await expect.poll(() => page.evaluate(() => window.actionClicks.formatterFormatBtn)).toBe(1);
+  expect(await page.evaluate(() => window.monaco.editor.getModels().some((model) => model.getValue() === "select 1"))).toBe(true);
+});
+
+test("deployment has no engine selector and settings show the author", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('[data-tab="deploy"]').click();
+  await expect(page.locator("#deployEngine")).toHaveCount(0);
+  await expect(page.locator("#tab-deploy")).not.toContainText("Legacy Per-Object");
+  await page.locator('[data-tab="customize"]').click();
+  const about = page.getByRole("group", { name: "About Pebloy" }).or(page.locator(".about-details"));
+  await expect(about).toContainText("Harsha Kollipara");
+  await expect(about.getByRole("link", { name: "github.com/HarshaDidSmtg", exact: true })).toHaveAttribute("href", "https://github.com/HarshaDidSmtg");
+  await expect(about.getByRole("link", { name: "Report an issue" })).toHaveAttribute("href", "https://github.com/HarshaDidSmtg/Pebloy/issues");
+});
+
 test("SSE snapshots recover progress and remove stale tasks on reconnect", async ({ page }) => {
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
@@ -885,6 +1231,88 @@ test("diff exports and clipboard reuse the displayed report", async ({ page }) =
   await expect.poll(() => page.evaluate(() => window.copiedDiff)).toBe("# Diff Report\nFixture");
 });
 
+test("formatter copy recovers from clipboard API failures across repeated UI changes", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async () => { throw new DOMException("Clipboard permission denied", "NotAllowedError"); } },
+    });
+    document.execCommand = (command) => {
+      if (command !== "copy") return false;
+      window.formatterFallbackCopies = (window.formatterFallbackCopies || 0) + 1;
+      window.formatterFallbackText = document.activeElement?.value;
+      return true;
+    };
+  });
+  await page.goto("/");
+  await page.locator('[data-tab="formatter"]').click();
+  const editor = page.locator("#formatterEditorStage .monaco-editor:visible").first();
+  await editor.locator("textarea").focus();
+  await page.keyboard.insertText("SELECT 1 AS Value;");
+
+  await page.locator("#formatterCopyBtn").click();
+  await expect.poll(() => page.evaluate(() => window.formatterFallbackCopies)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.formatterFallbackText)).toBe("SELECT 1 AS Value;");
+  await expect(page.locator("#formatterStatus")).toContainText("Copied 18 characters");
+
+  await page.locator("#formatterCompareToggle").check();
+  await page.locator('[data-tab="objects"]').click();
+  await page.locator('[data-tab="formatter"]').click();
+  await page.locator("#formatterCopyBtn").click();
+  await page.locator("#formatterCopyBtn").click();
+  await expect.poll(() => page.evaluate(() => window.formatterFallbackCopies)).toBe(3);
+  await expect(page.locator("#formatterCopyBtn")).toBeEnabled();
+});
+
+test("formatter reinitialization removes old event handlers", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text) => { window.formatterClipboardWrites = (window.formatterClipboardWrites || []).concat(text); } },
+    });
+  });
+  await page.goto("/");
+  await page.locator('[data-tab="formatter"]').click();
+  await page.evaluate(async () => {
+    pebloyFormatterWorkbench.destroy();
+    globalThis.pebloyFormatterWorkbench = null;
+    await setupFormatter();
+  });
+  const editor = page.locator("#formatterEditorStage .monaco-editor:visible").first();
+  await editor.locator("textarea").focus();
+  await page.keyboard.insertText("SELECT 2;");
+  await page.evaluate(async () => { await setupFormatter(); });
+  await page.locator("#formatterCopyBtn").click();
+  await expect.poll(() => page.evaluate(() => window.formatterClipboardWrites)).toEqual(["SELECT 2;"]);
+});
+
+test("formatter activation shares pending startup initialization", async ({ page }) => {
+  let requests = 0;
+  let releaseCapabilities;
+  const heldCapabilities = new Promise((resolve) => { releaseCapabilities = resolve; });
+  await page.route(/\/api\/format\/capabilities$/, async (route) => {
+    requests += 1;
+    await heldCapabilities;
+    await route.continue();
+  });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  await expect.poll(() => requests).toBe(1);
+  await page.locator('[data-tab="formatter"]').click();
+  await page.locator('[data-tab="objects"]').click();
+  await page.locator('[data-tab="formatter"]').click();
+  releaseCapabilities();
+  const editor = page.locator("#formatterMonacoEditor .monaco-editor");
+  await expect(editor).toHaveCount(1);
+  await editor.locator("textarea").focus();
+  await page.keyboard.insertText("SELECT 42;");
+  await page.evaluate(async () => { await setupFormatter(); });
+  await expect(editor).toContainText("SELECT 42;");
+  expect(requests).toBe(1);
+  expect(errors).toEqual([]);
+});
+
 test("archive cleanup requires preview and explicit confirmation", async ({ page }) => {
   let deletions = 0;
   await page.route(/\/api\/logs\/archive\/preview$/, (route) => route.fulfill({ json: { token: "preview-token", cutoff: "2025-01-01T00:00:00Z", totalBytes: 10, files: [{ name: "old.log", bytes: 10 }] } }));
@@ -1018,15 +1446,133 @@ test("formatter asks before discarding unsaved SQL", async ({ page }, testInfo) 
   const editor = page.locator("#formatterEditorStage .monaco-editor:visible").first();
   await editor.locator("textarea").focus();
   await page.keyboard.insertText("SELECT 1;");
-  const dismissed = page.waitForEvent("dialog").then(async (dialog) => {
-    expect(dialog.message()).toContain("unsaved SQL");
-    await dialog.dismiss();
-  });
   await page.locator("#formatterClearBtn").click();
-  await dismissed;
+  const dialog = page.getByRole("dialog", { name: "Unsaved SQL" });
+  await expect(dialog).toContainText("unsaved SQL");
+  await dialog.getByRole("button", { name: "Keep Editing" }).click();
   await expect(editor).toContainText("SELECT 1;");
   await page.screenshot({ path: testInfo.outputPath("formatter.png"), fullPage: true });
-  page.once("dialog", (nextDialog) => nextDialog.accept());
   await page.locator("#formatterClearBtn").click();
+  await dialog.getByRole("button", { name: "Discard Changes" }).click();
   await expect(editor).not.toContainText("SELECT 1;");
+});
+
+test("Clear Selection uses an in-page confirmation and leaves dropdowns usable", async ({ page }) => {
+  const nativeDialogs = [];
+  page.on("dialog", (dialog) => { nativeDialogs.push(dialog.message()); void dialog.dismiss(); });
+  await page.route(/\/api\/profiles$/, (route) => route.fulfill({ json: [
+    { id: "src", profileLabel: "Source", serverName: "offline", databaseName: "SourceDb", authenticationType: "Windows" },
+    { id: "dst", profileLabel: "Target", serverName: "offline", databaseName: "TargetDb", authenticationType: "Windows" },
+  ] }));
+  await page.goto("/");
+  await page.evaluate((item) => { sharedSelectedObjects = [item]; renderSharedSelectionTable(); }, selectedObject);
+  await page.locator('[data-tab="objects"]').click();
+
+  await page.locator("#clearSharedObjects").click();
+  const dialog = page.getByRole("dialog", { name: "Clear Selection" });
+  await expect(dialog).toContainText("Clear all 1 selected object(s)?");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(await page.evaluate(() => sharedSelectedObjects.length)).toBe(1);
+
+  await page.locator("#clearSharedObjects").click();
+  await dialog.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => sharedSelectedObjects.length)).toBe(0);
+  expect(nativeDialogs).toEqual([]);
+
+  await expect(page.locator(".app-shell")).not.toHaveAttribute("inert", "");
+  await page.locator("#objectsProfile").selectOption("dst");
+  await expect(page.locator("#objectsProfile")).toHaveValue("dst");
+  await page.locator("#objectsMode").selectOption("Discover");
+  await expect(page.locator("#objectsMode")).toHaveValue("Discover");
+  await page.locator("#sharedNameFilter").fill("abc");
+  await expect(page.locator("#sharedNameFilter")).toHaveValue("abc");
+  await page.locator('[data-tab="backup"]').click();
+  await page.locator("#backupProfile").selectOption("src");
+  await expect(page.locator("#backupProfile")).toHaveValue("src");
+});
+
+test("formatter minify button minifies multi-batch SQL and updates editor", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('[data-tab="formatter"]').click();
+  const editor = page.locator("#formatterEditorStage .monaco-editor:visible").first();
+  await editor.locator("textarea").focus();
+  await page.keyboard.insertText("SELECT\n  1  AS  [A],\n  2  AS  [B];\nGO\nSELECT\n  3  AS  [C];");
+
+  await page.locator("#formatterMinifyBtn").click();
+  await expect(page.locator("#formatterStatus")).toContainText("Minified");
+  const minifiedText = await page.evaluate(() => pebloyFormatterWorkbench?.getPersistedState ? pebloyFormatterWorkbench : null);
+  await expect(editor).toContainText("SELECT 1 AS [A], 2 AS [B];");
+  await expect(editor).toContainText("GO");
+  await expect(editor).toContainText("SELECT 3 AS [C];");
+});
+
+test("dropdowns remain responsive across repeated interactions, tab navigation, and modal dismissal", async ({ page }) => {
+  await page.route(/\/api\/profiles$/, (route) => route.fulfill({ json: [
+    { id: "p1", profileLabel: "Dev", serverName: "localhost", databaseName: "DevDB", authenticationType: "Windows" },
+    { id: "p2", profileLabel: "Prod", serverName: "localhost", databaseName: "ProdDB", authenticationType: "Windows" },
+  ] }));
+  await page.goto("/");
+  await page.locator('[data-tab="objects"]').click();
+
+  // Test objects dropdowns
+  await page.locator("#objectsMode").selectOption("Specify");
+  await expect(page.locator("#objectsMode")).toHaveValue("Specify");
+  await page.locator("#objectsMode").selectOption("Discover");
+  await expect(page.locator("#objectsMode")).toHaveValue("Discover");
+  await page.locator("#discoverPageSize").selectOption("100");
+  await expect(page.locator("#discoverPageSize")).toHaveValue("100");
+
+  // Test modal dismissal via backdrop click
+  await page.evaluate(() => {
+    showConfirmModal({ title: "Test Confirmation", message: "Dismiss by backdrop click", buttons: ["OK", "Cancel"] });
+  });
+  const overlay = page.locator(".confirm-modal-overlay");
+  await expect(overlay).toBeVisible();
+  // Click backdrop outside modal box
+  await overlay.click({ position: { x: 5, y: 5 } });
+  await expect(overlay).toHaveCount(0);
+  await expect(page.locator(".app-shell")).not.toHaveAttribute("inert", "");
+
+  // Verify dropdowns still work after modal dismissal
+  await page.locator("#objectsMode").selectOption("Specify");
+  await expect(page.locator("#objectsMode")).toHaveValue("Specify");
+
+  // Navigate across tabs and test dropdowns in each tab
+  await page.locator('[data-tab="diff"]').click();
+  await page.locator("#diffEngine").selectOption("DacFx");
+  await expect(page.locator("#diffEngine")).toHaveValue("DacFx");
+  await page.locator("#diffEngine").selectOption("Legacy");
+  await expect(page.locator("#diffEngine")).toHaveValue("Legacy");
+
+  await page.locator('[data-tab="deploy"]').click();
+  await page.locator("#deployMode").selectOption("DryRun");
+  await expect(page.locator("#deployMode")).toHaveValue("DryRun");
+  await page.locator("#deployTargetMode").selectOption("multiple");
+  await expect(page.locator("#deployTargetMode")).toHaveValue("multiple");
+  await page.locator("#deployTargetMode").selectOption("single");
+  await expect(page.locator("#deployTargetMode")).toHaveValue("single");
+
+  // Return to objects tab and verify dropdowns are completely functional
+  await page.locator('[data-tab="objects"]').click();
+  await page.locator("#objectsMode").selectOption("Discover");
+  await expect(page.locator("#objectsMode")).toHaveValue("Discover");
+  await page.locator("#discoverPageSize").selectOption("25");
+  await expect(page.locator("#discoverPageSize")).toHaveValue("25");
+});
+
+test("discover dropdowns re-enable gracefully even after API failure", async ({ page }) => {
+  await page.route(/\/api\/profiles$/, (route) => route.fulfill({ json: [
+    { id: "fail_profile", profileLabel: "Failing Server", serverName: "remote", databaseName: "FailDB", authenticationType: "Windows" },
+  ] }));
+  await page.route(/\/api\/objects\/filters\?/, (route) => route.abort("failed"));
+  await page.goto("/");
+  await page.locator('[data-tab="objects"]').click();
+
+  await page.locator("#objectsProfile").selectOption("fail_profile");
+  await page.locator("#objectsMode").selectOption("Discover");
+
+  // Dropdowns should not remain permanently disabled
+  await expect(page.locator("#sharedTypeFilter")).toBeEnabled();
+  await expect(page.locator("#sharedSchemaFilter")).toBeEnabled();
 });

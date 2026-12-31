@@ -191,7 +191,7 @@
             <input type="file" id="sharedObjectFile" accept=".txt,.csv" hidden />
             <div id="sharedObjectEditorShell" class="enhanced-text-editor-shell manual-entry-editor-shell">
               <div id="sharedObjectEditor" class="enhanced-text-editor manual-entry-editor hidden" data-enhanced-textarea="sharedObjectText" aria-label="Manual object entry editor"></div>
-              <textarea id="sharedObjectText" data-enhanced-editor="true" placeholder="Paste schema.name or object name (one per line)&#10;Example: dbo.MyProc&#10;         vw_Orders&#10;         reporting.usp_get_summary&#10;&#10;Shortcut: Ctrl+D to Resolve &amp; Add Objects"></textarea>
+              <textarea id="sharedObjectText" data-enhanced-editor="true" placeholder="Paste schema.name or object name (one per line)&#10;Example: dbo.MyProc&#10;         vw_Orders&#10;         reporting.usp_get_summary&#10;&#10;Shortcut: Ctrl+Enter to Resolve &amp; Add Objects"></textarea>
             </div>
           </div>
           <button id="resolveAndAddObjects" type="button">Resolve &amp; Add Objects</button>
@@ -265,11 +265,6 @@
           <label>Source Connection <select id="deploySourceProfile"></select></label>
           <label>Target Connection <select id="deployDestProfile"></select></label>
           <label>Targets <select id="deployTargetMode"><option value="single">Single</option><option value="multiple">Multiple</option></select></label>
-          <label>Engine
-            <select id="deployEngine">
-              <option value="Legacy" selected>Legacy Per-Object Deployment</option>
-            </select>
-          </label>
           <label>
             Execution Mode
             <select id="deployMode">
@@ -322,6 +317,13 @@
           <div class="task-progress-track"><div id="formatterProgressBar" class="task-progress-fill" role="progressbar" aria-label="Formatter progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
           <div id="formatterProgressText" class="task-progress-label muted">Idle</div>
         </div>
+        <p class="formatter-shortcuts muted" id="formatterShortcuts" aria-label="Formatter keyboard shortcuts">
+          <span><kbd>Alt+Shift+F</kbd> Format</span>
+          <span><kbd>Ctrl+A</kbd> Select all code</span>
+          <span><kbd>Ctrl+C</kbd> Copy selection</span>
+          <span><kbd>Ctrl+V</kbd> Paste</span>
+          <span>Use shortcuts with the code editor focused.</span>
+        </p>
         <div class="formatter-frame">
           <div class="formatter-cmdbar" id="formatterToolbar">
             <div class="formatter-cluster">
@@ -336,7 +338,7 @@
             </div>
             <span class="formatter-cmd-divider" aria-hidden="true"></span>
             <div class="formatter-cluster">
-              <button id="formatterCopyBtn" type="button" class="formatter-cmd">
+              <button id="formatterCopyBtn" type="button" class="formatter-cmd" title="Copy selected code, or all code if nothing is selected. Ctrl+C in the editor copies the selection.">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1"/><path d="M3 11V3h8"/></svg>Copy
               </button>
               <button id="formatterClearBtn" type="button" class="formatter-cmd">Clear</button>
@@ -363,7 +365,7 @@
             </div>
             <span class="formatter-cmd-spacer" aria-hidden="true"></span>
             <button id="formatterMinifyBtn" type="button" class="formatter-cmd-minify" title="Collapse whitespace to compact SQL; strings, comments, and GO batches are preserved">Minify</button>
-            <button id="formatterFormatBtn" type="button" class="formatter-cmd-format">Format</button>
+            <button id="formatterFormatBtn" type="button" class="formatter-cmd-format" title="Format code (Alt+Shift+F in the editor, or the Run Active Tab shortcut)" aria-keyshortcuts="Alt+Shift+F">Format</button>
           </div>
           <div class="formatter-shell" id="formatterShell">
             <div class="formatter-editor-region" id="formatterEditorRegion">
@@ -443,10 +445,25 @@
               <label for="fontSizeRange">Font Size <span id="fontSizeLabel" class="muted"></span></label>
               <input type="range" id="fontSizeRange" min="11" max="20" step="1" value="14" />
             </div>
+            <div class="customize-field toggle-field">
+              <div>
+                <label for="minimalistModeToggle">MAKE EVERYTHING small</label>
+                <p id="minimalistModeHint" class="muted">Display everything in lowercase with lighter headings and fewer visual effects. Original values, SQL, and generated files stay unchanged.</p>
+              </div>
+              <label class="toggle-switch" aria-label="MAKE EVERYTHING small">
+                <input type="checkbox" id="minimalistModeToggle" aria-describedby="minimalistModeHint" />
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
             <div class="customize-field">
               <label for="themeSelect">Theme</label>
               <select id="themeSelect"></select>
               <label class="flag-label"><input id="followSystemTheme" type="checkbox" /> Follow system</label>
+            </div>
+            <div class="customize-field">
+              <button id="randomizeAppearance" type="button" class="btn-ghost" aria-describedby="randomizeAppearanceHint">Randomize Appearance</button>
+              <p id="randomizeAppearanceHint" class="muted">Try a different readable color palette and font. Your text size stays the same.</p>
+              <p id="randomizeAppearanceResult" class="muted" role="status" aria-live="polite"></p>
             </div>
           </div>
 
@@ -558,6 +575,18 @@
           <div class="customize-card" id="updaterCard">
             <h3>About &amp; Updates</h3>
             <p class="muted">Current version: <strong id="currentVersionLabel">—</strong></p>
+            <dl class="about-details" aria-label="About Pebloy">
+              <dt>Author</dt>
+              <dd>Harsha Kollipara</dd>
+              <dt>GitHub</dt>
+              <dd><a href="https://github.com/HarshaDidSmtg" target="_blank" rel="noopener noreferrer">github.com/HarshaDidSmtg</a></dd>
+              <dt>Project</dt>
+              <dd><a href="https://github.com/HarshaDidSmtg/Pebloy" target="_blank" rel="noopener noreferrer">github.com/HarshaDidSmtg/Pebloy</a></dd>
+              <dt>Support</dt>
+              <dd><a href="https://github.com/HarshaDidSmtg/Pebloy/issues" target="_blank" rel="noopener noreferrer">Report an issue</a></dd>
+              <dt>License</dt>
+              <dd>MIT</dd>
+            </dl>
             <div id="updateStatus" class="update-status"></div>
             <div class="update-progress-wrap" id="updateProgressWrap" hidden>
               <div class="update-progress-bar-track">
@@ -577,6 +606,7 @@
         <div class="customize-section-title">Keyboard Shortcuts</div>
         <div class="customize-card shortcuts-card">
           <h3>Shortcuts</h3>
+          <p class="muted">Formatter editor: <kbd>Alt+Shift+F</kbd> formats, <kbd>Ctrl+A</kbd> selects all code, <kbd>Ctrl+C</kbd> copies the selection, and <kbd>Ctrl+V</kbd> pastes. Standard editing shortcuts also work in the compare view.</p>
           <p class="muted">Click a shortcut, press the new key combo, then press <strong>Enter</strong> to save. Press Escape to cancel.</p>
           <table class="table" id="shortcutsTable">
             <thead><tr><th>Action</th><th>Shortcut</th></tr></thead>

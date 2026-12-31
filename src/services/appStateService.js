@@ -5,7 +5,7 @@ const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, "..", "..", "da
 const APP_STATE_PATH = path.join(DATA_DIR, "app-state.json");
 
 const DEFAULT_SHORTCUTS = {
-  resolveObjects:  "Ctrl+D",
+  resolveObjects:  "Ctrl+Enter",
   runActiveTab:    "Ctrl+Enter",
   findInEditor:    "Ctrl+F",
   replaceInEditor: "Ctrl+H",
@@ -46,6 +46,7 @@ const DEFAULT_APP_STATE = {
     favoriteThemes: [...DEFAULT_THEME_FAVORITES],
     fontFamily: "JetBrains Mono",
     fontSize: 14,
+    minimalistMode: false,
     logLevel: "Normal",
     hiddenTabs: [],
     shortcuts: { ...DEFAULT_SHORTCUTS },
@@ -65,7 +66,6 @@ const DEFAULT_APP_STATE = {
     backupPath: "",
     deploySourceProfileId: "",
     deployDestProfileId: "",
-    deployEngine: "Legacy",
     deployMode: "ExecuteDirectly",
     deployScriptPath: "",
     continueOnError: false,
@@ -95,6 +95,8 @@ function mergeState(current, partial) {
 
 function sanitizeState(raw = {}) {
   const merged = mergeState(DEFAULT_APP_STATE, raw);
+  // Ctrl+D was the previous default; users who never changed it follow the new default.
+  if (merged.preferences.shortcuts?.resolveObjects === "Ctrl+D") merged.preferences.shortcuts.resolveObjects = DEFAULT_SHORTCUTS.resolveObjects;
   const favoriteThemes = Array.isArray(merged.preferences.favoriteThemes)
     ? [...new Set(merged.preferences.favoriteThemes.map((value) => String(value || "").trim()).filter(Boolean))]
     : [...DEFAULT_THEME_FAVORITES];
@@ -116,6 +118,7 @@ function sanitizeState(raw = {}) {
       favoriteThemes: favoriteThemes.length ? favoriteThemes : [...DEFAULT_THEME_FAVORITES],
       fontFamily: String(merged.preferences.fontFamily || DEFAULT_APP_STATE.preferences.fontFamily),
       fontSize: Number(merged.preferences.fontSize) || DEFAULT_APP_STATE.preferences.fontSize,
+      minimalistMode: merged.preferences.minimalistMode === true,
       logLevel: ["Verbose", "Normal", "ErrorsOnly"].includes(merged.preferences.logLevel)
         ? merged.preferences.logLevel
         : DEFAULT_APP_STATE.preferences.logLevel,
@@ -144,7 +147,6 @@ function sanitizeState(raw = {}) {
       backupPath: String(merged.ui.backupPath || ""),
       deploySourceProfileId: String(merged.ui.deploySourceProfileId || ""),
       deployDestProfileId: String(merged.ui.deployDestProfileId || ""),
-      deployEngine: String(merged.ui.deployEngine || DEFAULT_APP_STATE.ui.deployEngine),
       deployMode: String(merged.ui.deployMode) === "FormatAndExecuteSource"
         ? DEFAULT_APP_STATE.ui.deployMode
         : String(merged.ui.deployMode || DEFAULT_APP_STATE.ui.deployMode),
